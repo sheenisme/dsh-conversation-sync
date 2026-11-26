@@ -305,6 +305,18 @@ const scenarios = {
   },
 }
 
+/** A cheap content fingerprint of the fixture directory. */
+async function fingerprint(dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true })
+  const parts = []
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile()) continue
+    const body = await fs.readFile(path.join(dir, entry.name))
+    parts.push(`${entry.name}:${body.length}:${body.toString('base64').slice(0, 24)}`)
+  }
+  return parts.join('|')
+}
+
 async function main() {
   const argv = process.argv.slice(2)
   const index = argv.indexOf('--scenario')
@@ -315,7 +327,13 @@ async function main() {
   if (!scenario) throw new Error(`unknown scenario: ${name} (have ${Object.keys(scenarios).join(', ')})`)
   log(`scenario ${name}`)
   await scenarios.prepare?.[name]?.(args)
+  // Fixtures are shared input. A scenario that writes into them would corrupt
+  // later runs (and silently "fix" a failing assertion), so any change is a
+  // failure rather than something to notice by eye in a diff.
+  const before = await fingerprint(args.fixtures)
   const result = await withHarness(args, rpc => scenario(args, rpc))
+  const after = await fingerprint(args.fixtures)
+  assert(before === after, `the ${name} scenario modified the fixtures in ${args.fixtures}`)
   log(`OK ${name} ${JSON.stringify(result)}`)
 }
 
