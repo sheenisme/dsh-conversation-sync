@@ -116,3 +116,28 @@ test('every fixture imports as a contiguous seq run starting at 0', async () => 
     assert.ok(events.every(e => Number.isFinite(e.time)), `${kind} stamps every event with a time`)
   }
 })
+
+test('fixture gemini: the patch log collapses to one conversation', async () => {
+  const { delta, messages } = await importFixture('gemini', 'gemini-basic')
+  assert.deepEqual(delta.records.map(r => r.role), ['user', 'assistant', 'tool', 'assistant'])
+  assert.deepEqual(messages.map(message => message.text), [
+    'Summarise the release notes.',
+    'Reading the changelog.',
+    'Version 1.2 adds zstd support for rollouts.',
+  ])
+  // the call and its result stay paired after the expansion
+  const call = delta.records.find(record => record.meta?.calls?.length)
+  const result = delta.records.find(record => record.role === 'tool')
+  assert.equal(result.meta.callId, call.meta.calls[0].id)
+})
+
+test('fixture kimi: think parts, tool call and result', async () => {
+  const { delta, messages } = await importFixture('kimi', 'kimi-basic')
+  assert.deepEqual(delta.records.map(r => r.role), ['user', 'assistant', 'tool', 'assistant'])
+  assert.deepEqual(messages.map(message => message.text), [
+    'Why is the build slow?',
+    'Check the bundle step.\nMeasuring the bundle step.',
+    'Minification takes 34 of the 41 seconds.',
+  ])
+  assert.equal(delta.records[2].meta.callId, 'k-call-1')
+})

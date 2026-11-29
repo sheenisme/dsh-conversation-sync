@@ -79,7 +79,7 @@ The header carries a **select-all** switch (one round trip, so a fast double
 click cannot leave the table half-updated), a count of `checked/total`, and
 **Sync checked** — the batch button for everything that is ticked. Each row has:
 
-- a short **binding id** (`bnd-1a2b3c4d`), so two bindings on the same session
+- a short **binding id** (`b01f`), so two bindings on the same session
   can be told apart and quoted when something goes wrong;
 - a **checkbox** — only checked bindings are synced, by a bulk run or by
   **Sync checked**;

@@ -53,6 +53,8 @@ dsh plugin --profile <name> add dsh-conversation-sync
 | WorkBuddy / CodeBuddy | `~/.workbuddy/projects/**`、`~/.workbuddy-ai/projects/**`、`~/.codebuddy/projects/**` |
 | TRAE | `~/.trae/cli/**`、`~/.trae-cn/cli/**` |
 | Antigravity | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` |
+| Kimi Code | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` |
 | OpenCode | `~/.local/share/opencode/opencode.db`（SQLite） |
 | 通用 JSONL | 每行带 `role` 和 `content`/`text` 的 JSONL |
 | DeepSeek 导出 | 网页导出的 ZIP（`export_format_version: 3`） |
@@ -62,7 +64,8 @@ OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活
 
 每种工具的行格式都不一样，同步必须按各自的格式来：Claude Code 的文件需要
 `parentUuid` 链和 `tool_use`/`tool_result` 块，Codex 的 rollout 需要 `session_meta`
-和递增的 `ordinal`。逐工具、逐字段的规则见 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
+和递增的 `ordinal`，Gemini 的文件是补丁日志，`$set` 行会整份替换消息列表。压缩过的
+rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，不读它就等于漏掉大部分会话。逐工具、逐字段的规则见 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
 
 ## 安全性
 
@@ -83,7 +86,7 @@ OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活
 npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
-225 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十三个
+247 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十三个
 场景驱动真实的 RPC 接口。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。
 

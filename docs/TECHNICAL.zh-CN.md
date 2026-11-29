@@ -25,6 +25,8 @@
 | `workbuddy` | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` | 行类型有 `message`（内容块 `input_text`/`output_text`）、`reasoning`、`function_call` 和 `function_call_result`。调用通过 **`callId`**（而不是行 `id`）与结果关联。带有 `skipRun`/`isMeta`/`isCompactInternal`/`isCompacted` 标记的行会被跳过。 |
 | `trae` | `~/.trae/cli/**`, `~/.trae-cn/cli/**` | Codex 形态的 rollout 加上 `event_msg`/`user_message`。每个用户轮次都会**写两遍**（真实事件 + 请求回显）；读取时回显会被丢弃，即使两者落在不同的读取批次里。`history_mutation` 中 `operation: replace` 会重放先前历史，因此会被跳过。 |
 | `antigravity` | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | `USER_EXPLICIT`/`USER_INPUT` 与 `MODEL`/`PLANNER_RESPONSE` 行是对话内容；`MODEL`/`GENERIC` 是 harness 的步骤日志，`SYSTEM`/`SYSTEM_MESSAGE` 和 `CHECKPOINT` 是噪声——全部跳过。用户文本会从 `<USER_REQUEST>` 和 `<ADDITIONAL_METADATA>` 中解包出来。 |
+| `gemini` | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | 一行元数据，之后是 `{"$set": {"messages": [...]}}` 补丁行，**整份替换**消息列表——一行就带着到目前为止的全部对话，所以记录要按 `role:id` 跨行去重（游标里保留 `geminiIds`）。消息记录没有 `role`，用 `type` 区分 `user`/`gemini`。工具调用自带 `result`，读取时展开成助手消息加工具记录。本机 518 个真实文件里没有一个含真正的对话（只有 `<session_context>` 前言），因此用户记录只有在不是注入文本时才算内容。 |
+| `kimi` | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | 协议日志：一行 `metadata`，之后每回合一行 `context.append_message`，角色为 `user`/`assistant`/`tool`。`{type:'think'}` 内容块是同一消息里的推理；工具调用是 `message.toolCalls[].function.{name,arguments}`，结果是独立消息并带 `toolCallId`。标题在同目录的 `state.json`。 |
 | `opencode` | `~/.local/share/opencode/opencode.db` (also `$XDG_DATA_HOME`) | SQLite。现代（`session`/`session_message`）和旧版（`session_v2`/`message`/`part`）两种 schema 都会读取，按表是否存在来选择。数据库会连同 `-wal`/`-shm` 一起复制到临时目录并以只读方式打开，因此运行中的 OpenCode 永远不会被争用。**只导入**——从插件写入活跃的 SQLite 并不安全。 |
 | `jsonl` | 任意路径 | 每行需要 `role`（`user`/`assistant`/`tool`/`system`）以及 `content` 或 `text`。时间戳可以是 ISO 字符串或 epoch 数字。 |
 | `deepseekExport` | DeepSeek 网页导出 ZIP | 需要 `manifest.json` 中包含 `export_format_version: 3`；读取 `chat_session_index.json` 和 `chat_sessions/<id>.json`；每个会话对应一个 DSH 会话。**只导入**——压缩包是不可变的。 |
@@ -33,7 +35,8 @@
 `~/.claude/projects`（深度 3）、`~/.codex/sessions`（深度 4）、
 `~/.workbuddy/projects` 和 `~/.workbuddy-ai/projects` 以及
 `~/.codebuddy/projects`（深度 3）、`~/.trae/cli` 和 `~/.trae-cn/cli`
-（深度 4）、三个 Antigravity `brain` 根目录（深度 4），以及
+（深度 4）、三个 Antigravity `brain` 根目录（深度 4）、`~/.gemini/tmp`
+（深度 3）、`~/.kimi-code/sessions`（深度 5），以及
 `~/.dsh-conversation-sync/exports`（深度 2），上限 5000 个条目。
 OpenCode 数据库单独探测（它是文件而不是目录树），且只在本机探测。工具根目录
 不存在是正常的，会静默跳过；真正的读取失败则按机器分别报告。每个发现的会话
@@ -93,6 +96,16 @@ v4 格式很严格，其中两条规则很容易出错，而且只有在回读�
 需要 `parentUuid` 链、`cwd`、带模型名的助手消息以及 `tool_use`/`tool_result` 块；Codex
 需要一个 `session_meta` 头部，以及追加时保持递增的 `ordinal`。CI 的 `native` 场景会导出
 一个会话再导入回来并断言消息条数不变，所以连真实工具都会拒绝的形状会让构建失败。
+有两种形状需要特别处理，逐工具细节见 [FORMATS.zh-CN.md](FORMATS.zh-CN.md)：
+Codex 的 rollout 还会把每个用户回合写成 `event_msg` 行（它的列表靠**事件流**判断线程里
+有没有用户文本，而不是靠 `response_item` 行）；Gemini 的文件是补丁日志，所以写出器只发
+**一条**携带完整消息列表的 `$set`，并在追加前先回放文件里最后一条 `$set`。
+另外，**放在哪里本身也是契约的一部分**——`lib/layout.js`（`suggestPath`）按对真实文件核对
+过的规则推出每种工具自己的路径与 id：Claude 是 cwd 别名目录下的 `<uuid>.jsonl`，Codex 是
+`YYYY/MM/DD` 下的 `rollout-<time>-<uuid>.jsonl`，Kimi 是
+`wd_<project>_<sha256(cwd)[:12]>/ses_<uuid>/agents/main/wire.jsonl` 外加供列表用的
+`state.json`，Gemini 是 `~/.gemini/tmp/<projects.json 别名|sha256(root)>/chats/` 且头部
+`projectHash` 要与之匹配。形状正确但放进自造目录，就是工具永远列不出来的会话。
 逐工具的字段规则见 [FORMATS.zh-CN.md](FORMATS.zh-CN.md)。DeepSeek 导出 ZIP
 和 OpenCode 都是只导入的；向其中任何一个导出都会被明确报错拒绝，而不是静默地什么都不做。
 未知的 DSH 会话 id 会失败并提示 *"DSH session … does not exist; re-select it on the left"*
@@ -201,7 +214,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 225 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 247 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，

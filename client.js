@@ -379,6 +379,11 @@ window.__ModuleLoader__.load({
       // pick (and loop), so it keys on `left` alone via a ref of the last value
       // handled.
       const lastAutoLeft = useRef('')
+      // The right-hand list is its own scroll box. Selecting a row that sits
+      // below the fold selects something the user cannot see, which is exactly
+      // what "I still had to scroll around to find it" meant. This ref points at
+      // that box so the selected row can be brought into view directly.
+      const rightPane = useRef(null)
       const rowFor = binding => {
         const rows = cache.external?.[binding.machineId] ?? []
         return rows.find(session => session.path === binding.externalPath && session.kind === binding.kind)
@@ -400,6 +405,19 @@ window.__ModuleLoader__.load({
         if (session.importable === false) { setShowCompacted(true); return }
         if (session.archived === true) setShowArchived(true)
         setRight({ ...session, machineId: match.machineId })
+        // Selecting is not the same as SEEING. The row can be far down a
+        // 300px-tall scroll box (or below a collapsed group that this same
+        // effect just opened), so bring it into view on the next frame, once
+        // React has rendered the opened groups and the new selection class.
+        const target = externalKey(match.machineId, match.kind, match.externalPath)
+        const reveal = () => {
+          const pane = rightPane.current
+          if (!pane?.querySelector) return
+          const row = pane.querySelector(`[data-row="${target.replace(/["\\]/g, '\\$&')}"]`)
+          row?.scrollIntoView?.({ block: 'center' })
+        }
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(reveal)
+        else setTimeout(reveal, 0)
       }, [left, bindings, cache.external])
 
       // A row's `name` is the tool's own id (a UUID, or a rollout timestamp),
@@ -535,7 +553,14 @@ window.__ModuleLoader__.load({
           let externalSessionId = right.kind === 'opencode' ? right.id : undefined
           let dbPath = right.kind === 'opencode' ? (right.dbPath ?? right.path) : undefined
           if (right.__new === true) {
-            const suggested = await rpc('suggestPath', { machineId: right.machineId, kind: right.kind })
+            // Pass the DSH session too: Claude and Codex name the project folder
+            // after the conversation's own working directory, so a file dropped
+            // in a generic folder is never discovered by the tool.
+            const suggested = await rpc('suggestPath', {
+              machineId: right.machineId,
+              kind: right.kind,
+              ...(targets.length ? { dshSessionId: targets[0] } : {}),
+            })
             externalPath = suggested.path
             externalSessionId = undefined
             dbPath = undefined
@@ -819,6 +844,10 @@ window.__ModuleLoader__.load({
                             return jsxs('div', {
                               className: `cs-item${state ? ` ${state}` : ''}${stub ? ' stub' : ''}`,
                               title: stub ? t('panel.stubHint') : undefined,
+                              // Stable handle for the scroll-into-view above:
+                              // the counterpart of a left click has to be
+                              // findable in the DOM without depending on order.
+                              'data-row': externalKey(machine.id, kind, session.path),
                               onClick: stub ? undefined : () => setRight(selected ? null : { ...session, machineId: machine.id }),
                               role: 'button',
                               tabIndex: 0,
@@ -1070,7 +1099,7 @@ window.__ModuleLoader__.load({
               jsx('span', { className: 'cs-spacer' }),
               jsx('span', { className: 'cs-tag', children: Object.values(cache.external ?? {}).reduce((sum, rows) => sum + (rows?.length ?? 0), 0) }),
             ] }),
-            jsx('div', { className: 'cs-paneBody', children: renderRight() }),
+            jsx('div', { className: 'cs-paneBody', ref: rightPane, children: renderRight() }),
           ] }),
         ] }),
 
@@ -1262,6 +1291,8 @@ window.__ModuleLoader__.load({
       'panel.kinds.workbuddy': 'WorkBuddy / CodeBuddy',
       'panel.kinds.trae': 'TRAE',
       'panel.kinds.antigravity': 'Antigravity',
+      'panel.kinds.gemini': 'Gemini CLI',
+      'panel.kinds.kimi': 'Kimi Code',
       'panel.kinds.opencode': 'OpenCode',
       'panel.kinds.jsonl': 'Generic JSONL',
       'panel.kinds.deepseekExport': 'DeepSeek export ZIP',
@@ -1365,6 +1396,8 @@ window.__ModuleLoader__.load({
       'panel.kinds.workbuddy': 'WorkBuddy / CodeBuddy',
       'panel.kinds.trae': 'TRAE',
       'panel.kinds.antigravity': 'Antigravity',
+      'panel.kinds.gemini': 'Gemini CLI',
+      'panel.kinds.kimi': 'Kimi Code',
       'panel.kinds.opencode': 'OpenCode',
       'panel.kinds.jsonl': '通用 JSONL',
       'panel.kinds.deepseekExport': 'DeepSeek 导出 ZIP',

@@ -11,7 +11,10 @@
 - [WorkBuddy / CodeBuddy](#workbuddy--codebuddy)
 - [TRAE](#trae)
 - [Antigravity](#antigravity)
+- [Gemini CLI](#gemini-cli)
+- [Kimi Code](#kimi-code)
 - [OpenCode](#opencode)
+- [压缩的 rollout](#压缩的-rollout)
 - [通用 JSONL 与 DeepSeek 导出](#通用-jsonl-与-deepseek-导出)
 - [一次往返能保证什么](#一次往返能保证什么)
 - [新增一种格式](#新增一种格式)
@@ -26,6 +29,8 @@
 | WorkBuddy / CodeBuddy | `~/.workbuddy/projects`、`~/.workbuddy-ai/projects`、`~/.codebuddy/projects` | 每行一个 JSON 对象 |
 | TRAE | `~/.trae/cli`、`~/.trae-cn/cli` | Codex 形状的 rollout |
 | Antigravity | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | 每行一个 JSON 对象 |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | 元数据行 + `$set` 补丁行 |
+| Kimi Code | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | 协议日志，每行一条消息 |
 | OpenCode | `~/.local/share/opencode/opencode.db`（SQLite） | 表，不是行 |
 | DeepSeek 导出 | 你保存 ZIP 的任意位置 | ZIP 包着 JSON |
 
@@ -70,6 +75,30 @@
 - `function_call_output` / `custom_tool_call_output` —— 同一个 `call_id`，正文在 `output`。
 
 调用与输出是两行，靠 `call_id` 关联；`id` 是消息 id，绝不能拿来当关联键。`event_msg`（`task_started`、`thread_settings_applied`、`item_completed`）是界面事件，不是对话。被压缩过的 rollout 只剩 `session_meta`、一行加密的 `compaction` 和 `thread_settings_applied` —— 三行，没有对话。
+
+**能不能被列出来。** rollout 文件不等于一个会话——得先被 Codex 的选择器接受，而选择器比
+解析器严格得多。用 Codex 0.142.5 在隔离的 `CODEX_HOME` 上跑 `thread/list` 实测：
+
+| 头部字段 | 接受 | 拒绝 |
+| --- | --- | --- |
+| `payload.source` | `"cli"` | 其他任何值 |
+| `payload.model_provider` | `"openai"` —— 每个安装都会列的名字 | 选择器默认不列的 provider，哪怕已在 `[model_providers]` 里声明 |
+| 用户回合以 `event_msg` 形式存在 | 有 | 只有 `response_item` 消息 |
+
+provider 这一行值得单独说明：默认列表会按一个 provider 集合过滤，所以一个写着
+*已声明但当前未启用* 的 provider（Codex 跑在 `"openai"` 时写 `"custom"`）的 rollout 会被
+跳过——尽管显式指定 `modelProviders: ["custom"]` 请求 `thread/list` 时它是返回的。写一个
+选择器默认不列的 provider，等于造出一个存在却看不见的会话。`openai` 是每个安装都会列的
+名字，所以写入器在头部固定用它——它描述的是「这个 rollout 是在哪记下来的」，而不是用户的
+token 流向哪里。CC Switch、`ai-provider-switcher` 这类切换器改的正是这个字段，所以它们
+的改写对文件其余部分没有任何影响。
+
+所以头部把 `originator` 和 `cli_version` 留作出处标记（两者都无害），但 `source` 写
+`"cli"`、`model_provider` 写 `"openai"`。每个用户回合写两遍：
+一遍 `response_item` 的 `message`，一遍 `event_msg`（`user_message` 加
+`item_completed`），因为选择器的标题、预览和「有没有用户发言」全取自事件流。按这个形状
+写，Codex 下次列表时会自己把文件登记进去：不用写数据库，它显示的标题来自第一句用户
+发言，而不是我们的 `dshTitle`。
 
 **写出。** rollout 需要头部，且 `ordinal` 在追加时要继续递增：
 
@@ -119,6 +148,80 @@
 
 **写出。** `step_index` 递增，`source`/`type` 用同样的组合，用户正文重新包上，工具调用作为模型步骤上的 `tool_calls`，工具输出作为 `SYSTEM` 步骤。
 
+## Gemini CLI
+
+**读。** Gemini 的会话不是消息列表，而是**补丁日志**。第一行是元数据——
+
+```json
+{"sessionId":"…","projectHash":"…","startTime":"…","lastUpdated":"…","kind":"main"}
+```
+
+——之后每回合追加一行
+
+```json
+{"$set": {"messages": [ …到目前为止的全部对话… ], "lastUpdated": "…"}}
+```
+
+`$set` 是**整份替换**：加载器会先清空消息数组再重新写入。所以一个 24 行的文件里可能
+装着同一段对话十二遍，读取时必须按 `role:id` 跨行去重。
+
+`messages` 里没有 `role`，靠 `type` 区分：`user`、`gemini`，以及无意义的
+`info`/`error`/`warning`。内容形如 `[{text}]`。工具调用挂在消息上：
+
+```json
+{"id":"c1","name":"read_file","args":{"path":"a.js"},"status":"success","result":[{"text":"…"}]}
+```
+
+结果是**附在调用上的**，不是后面单独一行。读取时会把它展开成助手正文加每个调用一条
+工具记录，因为 DSH 把结果存成独立消息。
+
+**文件放在哪。** 有两个名字决定 CLI 到底会不会显示这段对话，而它们都归工具管：
+
+- 目录是 `~/.gemini/tmp/<project>/chats/`，`<project>` 是登记在
+  `~/.gemini/projects.json` 里的名字（`{"projects": {"/abs/root": "helios"}}`）；
+  项目没登记过时则是项目根目录的 SHA-256 —— 真实机器上两种命名同时存在；
+- 第一行的 `projectHash` 是同一个根目录的 SHA-256（实测
+  `…/myPapers/helios` → `b79d1ba4014d12ac…`）。
+
+会话 id 也必须一致：它同时出现在文件名和 `sessionId` 里。随便造一个项目目录、或用占位
+的 `projectHash`，留下的就是一个 CLI 永远列不出来的文件。
+
+**写。** 一行元数据，然后**一条**携带完整列表的 `$set`：加载器的处理方式和增量补丁
+完全一样，而文件保持线性、不会平方级膨胀。第二次导出时，写入器会先回放磁盘上最后一条
+`$set`，所以追加不会丢掉之前的回合。
+
+找不到对应调用的工具结果会被丢弃。把它变成用户消息，等于凭空造出一句用户从未说过的话。
+
+## Kimi Code
+
+**读。** `wire.jsonl` 是一份小型协议日志：一行 `{"type":"metadata"}` 头，之后每回合一行
+`{"type":"context.append_message","message":{…}}`。角色是 `user`、`assistant`、`tool`；
+推理是同一消息里的 `{type:'think'}` 片段而不是单独一行；工具结果是独立消息，带
+`toolCallId`。标题在同目录的 `state.json` 里，不在日志里。
+
+**文件放在哪。** `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl`，
+其中 `<workspace>` 是 `wd_<project>_<sha256(cwd)[:12]>` —— 已对真实会话核对：
+`…/myPapers/CoSRA` 对应 `wd_cosra_804a9c23b502`，摘要确实就是 `804a9c23b502`。日志旁边、
+上一层 `agents/` 的兄弟位置是 `state.json`，而 CLI 列的正是它：标题、时间戳、
+`agents.main` 都在里面。只有 wire 日志没有它，就是一个工具永远不显示的目录，所以写入器
+在它缺失时补一份，已存在则绝不覆盖。
+
+**写。** 同样的头，之后每回合一条消息，工具调用写成
+`message.toolCalls[].function.{name, arguments}`（arguments 保持 Kimi 存储的 JSON
+字符串），结果写成带 `toolCallId` 的 `role:"tool"` 消息。
+
+## 压缩的 rollout
+
+Codex 从 0.2.x 起会把闲置的 rollout 就地压掉：文件名变成 `rollout-….jsonl.zst`，内容
+不变。在一台真实机器上，**272 个 Codex rollout 里有 61 个**是压缩的，某些日期目录里
+八分之七的会话都是压缩的——只看 `.jsonl` 的扫描器会静默漏掉它们。
+
+读取是透明的：先看魔数 `28 b5 2f fd`，再用 `zlib.zstdDecompressSync` 解压
+（Node ≥ 22.15），解出来的文本与普通文件同样处理。游标存的是**文本**偏移，所以文件
+之后被压缩也不会让游标失效；指向压缩字节的游标会落在帧中间。
+
+写入仍然是普通 `.jsonl`，工具一样能读。
+
 ## OpenCode
 
 OpenCode 把会话存在 SQLite 里而不是 JSONL，且市面上有两种 schema：`session` + `session_message`，以及更旧的 `session_v2` + `message` + `part`。插件把数据库（连同 `-wal`/`-shm`）复制到临时目录后只读打开，正在运行的 OpenCode 不会与它争用。
@@ -133,7 +236,7 @@ OpenCode **只能导入**。从插件往活的 SQLite 里写有损坏风险，�
 
 ## 一次往返能保证什么
 
-CI 中的 `native` 场景对 Claude、Codex、WorkBuddy、Antigravity 断言：
+CI 中的 `native` 场景对 Claude、Codex、WorkBuddy、Antigravity、Gemini、Kimi 断言：
 
 1. 导出至少两行，且每行都带 `dshSyncId`。
 2. 去掉源标记后把文件读回来，得到的**消息条数与导出前一致**。

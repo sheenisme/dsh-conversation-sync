@@ -60,6 +60,8 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
 | WorkBuddy / CodeBuddy | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` |
 | TRAE | `~/.trae/cli/**`, `~/.trae-cn/cli/**` |
 | Antigravity | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` |
+| Kimi Code | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite) |
 | Generic JSONL | any JSONL file with `role` and `content`/`text` per line |
 | DeepSeek export | web export ZIP (`export_format_version: 3`) |
@@ -70,7 +72,9 @@ conversation the tool can resume.
 
 Each tool gets a different line shape, and syncing has to respect it: a Claude
 Code file needs `parentUuid` chains and `tool_use`/`tool_result` blocks, a Codex
-rollout needs `session_meta` plus ascending `ordinal` values. The exact rules,
+rollout needs `session_meta` plus ascending `ordinal` values, and a Gemini file
+is a patch log whose `$set` lines replace the whole message list. Compressed
+rollouts (`.jsonl.zst`) are read as-is — Codex packs older sessions in place. The exact rules,
 per tool and per field, are in [docs/FORMATS.md](docs/FORMATS.md).
 
 ## Safety
@@ -98,7 +102,7 @@ completely or not at all:
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-225 unit tests cover the pure modules; CI additionally installs the packed plugin
+247 unit tests cover the pure modules; CI additionally installs the packed plugin
 into five real DSH releases and drives the actual RPC surface through thirteen
 scenarios. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing) for what each CI job
 proves and how to run the harness locally.

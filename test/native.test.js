@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderSessionLines } from '../lib/native.js'
+import { renderSessionLines, codexProviderFromConfig } from '../lib/native.js'
 import { readJsonlDelta } from '../lib/adapters.js'
 import { buildEvents, messagesFromEvents } from '../lib/events.js'
 
@@ -85,13 +85,20 @@ test('codex: a rollout opens with session_meta and numbers every item', () => {
   const lines = text.trim().split('\n').map(line => JSON.parse(line))
   const header = lines[0]
   assert.equal(header.type, 'session_meta')
-  assert.equal(header.ordinal, 1)
+  // Codex numbers the header 0 and the first item 1; an append continues above
+  // the highest ordinal already in the file (see the "appends" test).
+  assert.equal(header.ordinal, 0)
   assert.equal(header.payload.session_id, 'sess-2')
   assert.equal(header.payload.cwd, '/work')
   const items = lines.slice(1)
-  assert.deepEqual(items.map(item => item.ordinal), items.map((_, index) => index + 2))
-  assert.deepEqual(items.map(item => item.payload.type), [
-    'message', 'message', 'function_call', 'function_call_output', 'message',
+  assert.deepEqual(items.map(item => item.ordinal), items.map((_, index) => index + 1))
+  // Codex decides whether a thread has user text from its EVENT stream, not
+  // from `response_item` messages alone, so every user turn is also written as
+  // `event_msg`/`user_message` + `event_msg`/`item_completed` (see m11340 #4:
+  // a rollout with user turns only as response_item listed with an empty
+  // preview in Codex's own picker).
+  assert.deepEqual(items.map(item => item.type === 'event_msg' ? `event:${item.payload.type}` : item.payload.type), [
+    'message', 'event:user_message', 'event:item_completed', 'message', 'function_call', 'function_call_output', 'message',
   ])
   // the call and its output are joined by one call_id
   const call = items.find(item => item.payload.type === 'function_call')
@@ -205,4 +212,89 @@ test('native writers never invent a turn from a tool result', () => {
     }
     assert.equal(parsed[0].type, 'function_call_result')
   }
+})
+
+test('gemini: one $set snapshot that the loader can apply', () => {
+  const text = renderSessionLines('gemini', exchanges, { sessionId: 'g-1', title: 'Demo' })
+  const lines = text.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(lines.length, 2, 'metadata header plus a single snapshot')
+  assert.equal(lines[0].sessionId, 'g-1')
+  assert.equal(lines[0].kind, 'main')
+  const messages = lines[1].$set.messages
+  assert.deepEqual(messages.map(m => m.type), ['user', 'gemini', 'gemini'])
+  assert.deepEqual(messages.map(m => m.content.map(part => part.text)), [['List the files.'], ['I will run ls.'], ['Two files.']])
+  // the call is attached to the message that made it, with its result filled in
+  const call = messages[1].toolCalls[0]
+  assert.equal(call.name, 'Bash')
+  assert.deepEqual(call.args, { command: 'ls' })
+  assert.equal(call.status, 'success')
+  assert.equal(call.result[0].text, 'README.md\nindex.js')
+})
+
+test('gemini: appending rebuilds the list from the file already on disk', () => {
+  const first = renderSessionLines('gemini', exchanges.slice(0, 1), { sessionId: 'g-2' })
+  const second = renderSessionLines('gemini', exchanges.slice(1), { sessionId: 'g-2', withHeader: false, previous: first })
+  const messages = JSON.parse(second.trim()).$set.messages
+  assert.deepEqual(messages.map(m => m.content.map(p => p.text)), [['List the files.'], ['I will run ls.'], ['Two files.']])
+})
+
+test('gemini: a tool result with no matching call is dropped, not faked', () => {
+  const orphan = [{ seq: 0, role: 'tool', callId: 'missing', text: 'nothing knows this call' }]
+  const lines = renderSessionLines('gemini', orphan, { sessionId: 'g-3' })
+  const messages = JSON.parse(lines.trim().split('\n').pop()).$set.messages
+  assert.deepEqual(messages, [])
+})
+
+test('kimi: wire log with one message per turn and results as their own message', () => {
+  const text = renderSessionLines('kimi', exchanges, { sessionId: 'k-1', title: 'Demo' })
+  const lines = text.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(lines[0].type, 'metadata')
+  const rows = lines.slice(1)
+  assert.deepEqual(rows.map(row => row.message.role), ['user', 'assistant', 'tool', 'assistant'])
+  const call = rows[1].message.toolCalls[0]
+  assert.equal(call.type, 'function')
+  assert.equal(call.function.name, 'Bash')
+  assert.equal(call.function.arguments, '{"command":"ls"}', 'arguments stay the JSON string Kimi stores')
+  assert.equal(rows[2].message.toolCallId, 'call_1')
+})
+
+test('kimi: our own lines round-trip through the parser', async () => {
+  const text = renderSessionLines('kimi', exchanges, { sessionId: 'k-2' })
+    .trim().split('\n')
+    .map(line => { const obj = JSON.parse(line); delete obj.dshSyncId; delete obj.dshTitle; return JSON.stringify(obj) })
+    .join('\n') + '\n'
+  const records = (await parseAll('kimi', text)).map(record => ({ role: record.role, text: record.text }))
+  assert.deepEqual(records, [
+    { role: 'user', text: 'List the files.' },
+    { role: 'assistant', text: 'I will run ls.' },
+    { role: 'tool', text: 'README.md\nindex.js' },
+    { role: 'assistant', text: 'Two files.' },
+  ])
+})
+
+test('codexProviderFromConfig(): the header sticks to a provider the picker lists', () => {
+  // Measured with `thread/list`: a rollout naming a declared-but-inactive
+  // provider ("custom" while Codex runs on "openai") is skipped from the default
+  // listing, and asking for it explicitly is the only way to see it. A session
+  // the tool cannot list is no export at all, so the header always names the one
+  // provider every Codex install lists. The config is still read for provenance.
+  assert.equal(codexProviderFromConfig('model = "auto"\nmodel_provider = "openai"\n'), 'openai')
+  assert.equal(codexProviderFromConfig('model_provider = "custom"\n[model_providers.custom]\n'), 'openai')
+  assert.equal(codexProviderFromConfig("model_provider = 'deepseek'"), 'openai')
+  assert.equal(codexProviderFromConfig(''), 'openai')
+  assert.equal(codexProviderFromConfig(undefined), 'openai')
+})
+
+test('codex: the header names a provider Codex accepts and marks provenance separately', () => {
+  const [header] = renderSessionLines('codex', [{ seq: 1, time: 1795000000000, role: 'user', text: 'hi' }], {
+    sessionId: '019f0000-8888-7aaa-8bbb-000000000001',
+    withHeader: true,
+    modelProvider: 'custom',
+  }).split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(header.payload.source, 'cli')
+  // A caller cannot force an unlistable provider through either.
+  assert.equal(header.payload.model_provider, 'openai')
+  // Provenance lives in fields the picker ignores.
+  assert.equal(header.payload.originator, 'dsh-conversation-sync')
+  assert.match(header.payload.cli_version, /^0\.0\.0-dsh-conversation-sync$/)
 })
