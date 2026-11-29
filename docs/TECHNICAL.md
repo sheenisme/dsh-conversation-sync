@@ -26,6 +26,8 @@
 | `workbuddy` | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` | Rows are `message` (content blocks `input_text`/`output_text`), `reasoning`, `function_call` and `function_call_result`. Calls join their results by **`callId`** (not the row `id`). Rows flagged `skipRun`/`isMeta`/`isCompactInternal`/`isCompacted` are skipped. |
 | `trae` | `~/.trae/cli/**`, `~/.trae-cn/cli/**` | Codex-shaped rollouts plus `event_msg`/`user_message`. Each user turn is written **twice** (real event + request echo); the echo is dropped on read, including when the two land in different reads. `history_mutation` with `operation: replace` replays prior history and is skipped. |
 | `antigravity` | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | `USER_EXPLICIT`/`USER_INPUT` and `MODEL`/`PLANNER_RESPONSE` rows are the conversation; `MODEL`/`GENERIC` is harness step logging, `SYSTEM`/`SYSTEM_MESSAGE` and `CHECKPOINT` are noise — all skipped. User text is unwrapped from `<USER_REQUEST>` and `<ADDITIONAL_METADATA>`. |
+| `gemini` | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | A metadata line, then `{"$set": {"messages": [...]}}` patch lines that **replace** the list — one line carries the whole conversation so far, so records are de-duplicated by `role:id` across lines (the cursor keeps `geminiIds`). Message records have no `role`; `type` is `user`/`gemini`. A tool call carries its own `result`, expanded into assistant + tool records on read. Of 518 real files on this machine none held a real turn (only the `<session_context>` preamble), so a user record counts as content only when it is not injected text. |
+| `kimi` | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | Protocol log: one `metadata` line, then one `context.append_message` per turn with roles `user`/`assistant`/`tool`. `{type:'think'}` content parts are reasoning in the same message; tool calls are `message.toolCalls[].function.{name,arguments}` and a result is its own message carrying `toolCallId`. The title lives in the sibling `state.json`. |
 | `opencode` | `~/.local/share/opencode/opencode.db` (also `$XDG_DATA_HOME`) | SQLite. Both the modern (`session`/`session_message`) and legacy (`session_v2`/`message`/`part`) schemas are read; the table is chosen by presence. The database is copied (with `-wal`/`-shm`) to a temp directory and opened read-only so a running OpenCode never contends. **Import-only** — writing into a live SQLite from a plugin is unsafe. |
 | `jsonl` | any path | Each line needs `role` (`user`/`assistant`/`tool`/`system`) plus `content` or `text`. Timestamps may be ISO strings or epoch numbers. |
 | `deepseekExport` | DeepSeek web export ZIP | Requires `manifest.json` with `export_format_version: 3`; reads `chat_session_index.json` and `chat_sessions/<id>.json`; one DSH session per chat. **Import-only** — the archive is immutable. |
@@ -34,8 +36,12 @@ Discovery (`lib/discovery.js`) scans each machine at
 `~/.claude/projects` (depth 3), `~/.codex/sessions` (depth 4),
 `~/.workbuddy/projects` and `~/.workbuddy-ai/projects` and
 `~/.codebuddy/projects` (depth 3), `~/.trae/cli` and `~/.trae-cn/cli`
-(depth 4), the three Antigravity `brain` bases (depth 4), and
-`~/.dsh-conversation-sync/exports` (depth 2), capped at 5000 entries. The
+(depth 4), the three Antigravity `brain` bases (depth 4), `~/.gemini/tmp`
+(depth 3), `~/.kimi-code/sessions` (depth 5), and
+`~/.dsh-conversation-sync/exports` (depth 2), capped at 5000 entries.
+Rollouts are matched as `.jsonl` **or** `.jsonl.zst`: Codex compresses idle
+sessions in place, and on this machine 61 of 272 Codex rollouts were packed —
+a scan that only looked at `.jsonl` silently lost them. The
 OpenCode database is probed separately (it is a file, not a tree) and only on
 the local machine. A tool root that does not exist is normal and silently
 skipped; a real read failure is reported per machine. Each
@@ -109,8 +115,20 @@ tool. Claude Code needs a `parentUuid` chain, a `cwd`, a model-bearing assistant
 message and `tool_use`/`tool_result` blocks; Codex needs one `session_meta`
 header and monotonically increasing `ordinal` values across appends. The
 `native` CI scenario exports a session and imports it back, asserting the message
-count is unchanged, so a shape the real tool would reject fails the build. Field
-rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP and OpenCode are import-only;
+count is unchanged, so a shape the real tool would reject fails the build. Two
+shapes need special care and are documented per tool in [FORMATS.md](FORMATS.md):
+a Codex rollout also writes every user turn as `event_msg` rows (its picker
+decides a thread has user text from the EVENT stream, not from `response_item`
+lines), a Gemini file is a patch log, so the writer emits ONE `$set` carrying
+the complete message list and replays the file's last `$set` before appending,
+and the destination itself is part of the contract — `lib/layout.js`
+(`suggestPath`) derives each tool's own path and id from rules verified against
+real files: Claude `<uuid>.jsonl` under the cwd slug, Codex
+`rollout-<time>-<uuid>.jsonl` under `YYYY/MM/DD`, Kimi
+`wd_<project>_<sha256(cwd)[:12]>/ses_<uuid>/agents/main/wire.jsonl` with its
+listing `state.json`, Gemini `~/.gemini/tmp/<projects.json slug|sha256(root)>/chats/`
+with a matching `projectHash`. Writing a valid-shape file into an invented
+folder produces a session no tool lists. Field rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP and OpenCode are import-only;
 exporting to either is rejected with a clear error rather than a silent no-op.
 An unknown DSH session id fails with *"DSH session … does not exist; re-select it
 on the left"* — it used to return `written: 0` as if the export had succeeded.
@@ -254,7 +272,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 225 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 247 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`

@@ -1,13 +1,13 @@
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
 import Schema from '@deepseek-ai/schemastery'
 import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValidKeyRef } from './lib/transports.js'
 import { createTransportPool, mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
-import { renderSessionLines, maxOrdinal } from './lib/native.js'
+import { renderSessionLines, maxOrdinal, canonicalUuid, codexProviderFromConfig } from './lib/native.js'
 import { buildEvents, toLiveInput } from './lib/events.js'
 import { discoverMachines } from './lib/sshconfig.js'
 import { createHostKeyGuard } from './lib/hostkey.js'
@@ -17,6 +17,7 @@ import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readD
 import { compareSides, resolveDirection } from './lib/newer.js'
 import { SyncRollback, diagnoseFailure, preflight } from './lib/rollback.js'
 import { migrateIntoSyncWorkspace } from './lib/dsh-migrate.js'
+import { suggestPath } from './lib/layout.js'
 
 export const name = 'dsh-conversation-sync'
 export const inject = ['timer', 'connection', 'credentials', 'sessionPersistence', 'sessionProjectionCache', 'workspaceRegistry', 'sessions', 'storageDomain']
@@ -28,7 +29,7 @@ const DSH_HOME = process.env.DSH_HOME && process.env.DSH_HOME.trim() ? process.e
 const ROOT = path.join(DSH_HOME, 'conversation-sync')
 const WORKSPACE_ROOT = path.join(ROOT, 'workspaces')
 const BACKUP_ROOT = path.join(ROOT, 'backups')
-const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'antigravity', 'opencode', 'jsonl', 'deepseekExport']
+const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'antigravity', 'gemini', 'kimi', 'opencode', 'jsonl', 'deepseekExport']
 // OpenCode lives in SQLite; writing into a live database from a plugin is not
 // safe, so it is import-only for now.
 const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode'])
@@ -179,6 +180,14 @@ export async function apply(ctx, config = {}) {
   let statesTable
   let machinesCache = { machines: [{ id: 'local', label: 'Local machine', kind: 'local' }], warnings: [] }
   let externalCache = { at: 0, byMachine: {}, errors: {}, dsh: [] }
+  /**
+   * The DSH half of a scan is CHEAP and it is the half that changes without us
+   * doing anything: every agent turn adds messages, the title plugin renames the
+   * session, and an import we just performed creates one. The external half is
+   * the expensive half (SSH round trips), so it keeps its 15s cache; this one is
+   * re-read on every listing. Reading 352 logs takes milliseconds locally.
+   */
+  const listDshNow = () => listDshSessions({ persistence, sessions: sessionStore, logger })
   let scanning = false
   let activeScan = null
   let syncing = false
@@ -209,6 +218,20 @@ export async function apply(ctx, config = {}) {
   const saveState = state => statesTable.put(state.bindingId, state)
   const getBinding = id => bindingsTable.get(id)
   const allBindings = () => [...bindingsTable.entries()].map(([, value]) => value)
+  // A binding id is printed on every bound row and is meant to be quotable out
+  // loud ("the b3f7 one"), so it stays four characters: "b" plus three base-36
+  // digits. 46,656 values is far more than a person will ever bind, and a draw
+  // that happens to land on a taken id simply draws again instead of growing
+  // the id. Older bindings keep their longer ids - the field is free-form.
+  const shortBindingId = () => {
+    const taken = new Set(allBindings().map(binding => binding.id))
+    for (let attempt = 0; attempt < 256; attempt += 1) {
+      const value = Number.parseInt(randomUUID().replace(/-/g, '').slice(0, 8), 16) % 46656
+      const id = `b${value.toString(36).padStart(3, '0')}`
+      if (!taken.has(id)) return id
+    }
+    return `b${Date.now().toString(36).slice(-3)}`
+  }
   const machineById = id => machinesCache.machines.find(machine => machine.id === id)
   // keyRefFor() lives in lib/transports.js: a credential reference must be a
   // POSIX identifier, and a machine id is not one. Building the name inline is
@@ -470,6 +493,22 @@ export async function apply(ctx, config = {}) {
     const previous = statBefore ? (await transport.read(binding.externalPath)).toString('utf8') : ''
     /** Highest ordinal already on disk, so an append never reuses a number. */
     let ordinalOffset = maxOrdinal(previous)
+    // A Codex rollout header must name a provider the picker lists by default,
+    // or the session cannot be seen at all (measured with `thread/list`: a
+    // declared-but-inactive provider is skipped). `openai` is the one name every
+    // install lists, so the header names it and the user's own switcher rewrites
+    // the field when they change provider. See codexProviderFromConfig.
+    const modelProvider = codexProviderFromConfig()
+    // Gemini records the SHA-256 of the project root in every chat header.
+    let projectHash
+    if (binding.kind === 'gemini') {
+      try {
+        const hashInput = await readDshSessionCwd({ persistence, sessions: sessionStore, sessionId: binding.dshSessionIds[0] }) ?? SYNC_WORKSPACE_DIR
+        projectHash = createHash('sha256').update(hashInput).digest('hex')
+      } catch {
+        projectHash = undefined
+      }
+    }
     for (const sessionId of binding.dshSessionIds) {
       // A stale or mistyped session id used to read back as zero messages and
       // report a successful sync that wrote nothing. Fail with the reason.
@@ -499,6 +538,11 @@ export async function apply(ctx, config = {}) {
         // into the same file must not add another one.
         withHeader: !hadContent && !content,
         ordinalOffset,
+        modelProvider,
+        projectHash,
+        // Gemini stores the conversation as a full `$set` snapshot, so it needs
+        // the bytes already on disk to rebuild the list it is about to replace.
+        previous: `${previous}${content}`,
       })
       // Keep the running numbering across several bound sessions in one file.
       ordinalOffset = maxOrdinal(content) || ordinalOffset
@@ -516,6 +560,32 @@ export async function apply(ctx, config = {}) {
     if (!statBefore) await transport.mkdir(dirOf(machine, binding.externalPath))
     const next = previous + content
     await transport.write(binding.externalPath, next)
+    // Kimi lists a session from `state.json`, not from the wire log: without it
+    // the directory exists but the CLI shows nothing. Written only when absent
+    // so a re-sync never overwrites the title the user set in the tool.
+    if (binding.kind === 'kimi') {
+      const join = machine?.kind === 'ssh' ? path.posix.join : path.join
+      // wire.jsonl lives at `<session>/agents/main/wire.jsonl`, so the session
+      // directory (where state.json belongs) is two levels up from its dir.
+      const statePath = join(dirOf(machine, binding.externalPath), '..', '..', 'state.json')
+      try {
+        const existing = await transport.stat(statePath)
+        if (!existing) {
+          const now = new Date().toISOString()
+          await transport.write(statePath, JSON.stringify({
+            createdAt: now,
+            updatedAt: now,
+            title: title || binding.name,
+            isCustomTitle: false,
+            lastPrompt: '',
+            agents: { main: { homedir: dirOf(machine, binding.externalPath), type: 'main', parentAgentId: null } },
+            custom: { archived: false, imported_from: 'dsh-conversation-sync' },
+          }, null, 2))
+        }
+      } catch {
+        // A missing state file is a listing problem, not a data problem.
+      }
+    }
     const stat = await transport.stat(binding.externalPath)
     state.externalSize = stat?.size
     state.externalMtimeMs = stat?.mtimeMs
@@ -987,6 +1057,10 @@ export async function apply(ctx, config = {}) {
 
       case 'sessions': {
         const cache = await scanExternal(!!body.force)
+        // Re-read the DSH side every time: a session created by the import that
+        // just finished (or by the agent in another tab) has to appear without
+        // the user reloading the whole window, and local log reads are cheap.
+        cache.dsh = await listDshNow()
         // The panel groups the DSH side by workspace, and a session cannot name
         // its profile (the header has no such field), so the workspace list is
         // the only honest first level. `sessionIds` comes back already filtered
@@ -1091,15 +1165,40 @@ export async function apply(ctx, config = {}) {
         } catch (error) {
           return Response.json({ error: `cannot resolve the home directory: ${error?.message ?? error}` }, { status: 502 })
         }
+        // Each tool discovers rollouts by file NAME and by directory, not by
+        // content alone: Claude Code lists `~/.claude/projects/<slug>/<uuid>.jsonl`
+        // and parses the session id out of the file name, Codex lists
+        // `~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<uuid>.jsonl`. Writing a
+        // pretty name into a shared folder produced files no tool would open, so
+        // ask lib/layout.js for the same rule the tool itself uses.
         const join = machine.kind === 'ssh' ? path.posix.join : path.join
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-        const name = `dsh-${stamp}-${randomUUID().slice(0, 8)}.jsonl`
-        const dir = kind === 'claude' ? join(home, '.claude', 'projects', 'dsh-conversation-sync')
-          : kind === 'codex' ? join(home, '.codex', 'sessions', 'dsh-conversation-sync')
-            : kind === 'workbuddy' ? join(home, '.workbuddy', 'projects', 'dsh-conversation-sync')
-              : kind === 'trae' ? join(home, '.trae', 'cli', 'dsh-conversation-sync')
-                : join(home, '.dsh-conversation-sync', 'exports')
-        return Response.json({ path: join(dir, name), dir, kind })
+        // A new session also needs a workspace to be "in": the DSH session's own
+        // cwd is what Claude slugs into a project directory, so prefer it, and
+        // fall back to the sync workspace when the caller has no session yet.
+        let cwd = SYNC_WORKSPACE_DIR
+        if (body.dshSessionId) {
+          cwd = (await readDshSessionCwd({ persistence, sessions: sessionStore, sessionId: String(body.dshSessionId) })) ?? cwd
+        }
+        // Gemini names its per-project folder in `~/.gemini/projects.json`
+        // (`{"projects": {"<abs root>": "<name>"}}`); when the project is already
+        // registered, the session has to go under that same name or the CLI
+        // never sees it. An unregistered project falls back to the SHA-256 name,
+        // which is the other scheme the CLI itself writes.
+        let slug
+        if (kind === 'gemini') {
+          try {
+            const registryPath = join(home, '.gemini', 'projects.json')
+            const registryStat = await transport.stat(registryPath)
+            if (registryStat && Number(registryStat.size) > 0) {
+              const registry = JSON.parse((await transport.read(registryPath)).toString('utf8'))
+              slug = registry?.projects?.[cwd]
+            }
+          } catch {
+            // No registry, or unreadable: the hash name is still valid.
+          }
+        }
+        const target = suggestPath({ kind, home, cwd, now: Date.now(), uuid: canonicalUuid(), join, slug })
+        return Response.json({ path: target.path, dir: target.dir, kind, sessionId: target.sessionId, ...(target.stateDir ? { stateDir: target.stateDir } : {}) })
       }
 
       case 'pair': {
@@ -1109,7 +1208,7 @@ export async function apply(ctx, config = {}) {
           // A short, stable, human-quotable handle. The binding list shows it so
           // two bindings on the same session can be told apart without reading
           // paths; a UUID is 36 characters of noise in a table cell.
-          id: raw.id || `bnd-${randomUUID().replace(/-/g, '').slice(0, 8)}`,
+          id: raw.id || shortBindingId(),
           name: raw.name || raw.externalPath || 'Untitled binding',
         })
         if (!binding.externalPath) return Response.json({ error: 'an external path is required' }, { status: 400 })

@@ -166,7 +166,8 @@ test('scanMachine(): a transport with inspect()/findFiles() is used, not a chunk
       calls.findFiles++
       const prefix = `${dir}/`
       if (!Object.keys(files).some(f => f.startsWith(prefix))) return undefined
-      return Object.keys(files).filter(f => f.startsWith(prefix) && f.endsWith(suffix))
+      const endings = Array.isArray(suffix) ? suffix : [suffix]
+      return Object.keys(files).filter(f => f.startsWith(prefix) && endings.some(e => f.endsWith(e)))
         .map(full => ({ path: full, name: full.split('/').pop(), isDirectory: false }))
     },
     async inspect(file) {
@@ -192,8 +193,9 @@ test('scanMachine(): a transport with inspect()/findFiles() is used, not a chunk
   assert.equal(sessions[0].kind, 'claude')
   // One find per root (8 tool roots + 3 Antigravity bases), one inspect per file.
   // The point of the assertion: no per-directory listing and no chunked read.
-  // 8 tool roots + archived_sessions + 3 antigravity bases
-  assert.deepEqual(calls, { findFiles: 12, inspect: 1, walk: 0, read: 0 })
+  // 10 tool roots (claude, codex, archived, 3x workbuddy, 2x trae, gemini, kimi)
+  // + 3 antigravity brain bases
+  assert.deepEqual(calls, { findFiles: 14, inspect: 1, walk: 0, read: 0 })
 })
 
 test('describe(): text the tool injected in the user seat is not a title', async () => {
@@ -526,8 +528,11 @@ test('scanMachine(): titles come from the adapter, not ad-hoc field parsing', as
   const t = {
     ...base,
     findFiles: async (dir, _depth, suffix) => {
+      // The transport contract accepts one ending or an array (a compressed
+      // rollout is `.jsonl.zst`, the same session in another wrapper).
+      const endings = Array.isArray(suffix) ? suffix : [suffix]
       const all = [...base._store.keys()]
-      return all.filter(f => f.startsWith(`${dir}/`) && f.endsWith(suffix))
+      return all.filter(f => f.startsWith(`${dir}/`) && endings.some(ending => f.endsWith(ending)))
         .map(full => ({ path: full, name: full.split('/').pop(), isDirectory: false }))
     },
   }

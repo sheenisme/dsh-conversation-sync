@@ -286,3 +286,101 @@ test('readJsonlDelta(): a file that is only our own export yields no records', a
   const delta = await readJsonlDelta(transport, '/home/tester/a.jsonl', 'claude', undefined)
   assert.deepEqual(delta.records, [])
 })
+
+// ------------------------------------------------------------------ Gemini CLI
+
+test('Gemini: a $set patch line replaces the list and expands every message', () => {
+  const parse = adapterFor('gemini').parse
+  const line = JSON.stringify({
+    $set: {
+      messages: [
+        { id: 'm1', timestamp: '2026-01-01T00:00:00.000Z', type: 'user', content: [{ text: 'Fix the parser' }] },
+        {
+          id: 'm2', timestamp: '2026-01-01T00:00:10.000Z', type: 'gemini',
+          content: [{ text: 'Reading the file.' }],
+          toolCalls: [{ id: 'c1', name: 'read_file', args: { path: 'a.js' }, status: 'success', result: [{ text: 'export {}' }] }],
+        },
+      ],
+    },
+  })
+  const records = parse(line, meta)
+  assert.equal(records.length, 3, 'one assistant text record plus one record per tool call')
+  assert.deepEqual(records.map(r => r.role), ['user', 'assistant', 'tool'])
+  assert.equal(records[0].text, 'Fix the parser')
+  assert.equal(records[1].meta.calls[0].name, 'read_file')
+  assert.equal(records[2].meta.callId, 'c1')
+  assert.equal(records[2].text, 'export {}')
+  assert.equal(records[2].meta.isError, false)
+})
+
+test('Gemini: a failed tool call is marked as an error', () => {
+  const parse = adapterFor('gemini').parse
+  const records = parse(JSON.stringify({
+    $set: {
+      messages: [{
+        id: 'm1', type: 'gemini', content: [{ text: '' }],
+        toolCalls: [{ id: 'c9', name: 'run', status: 'error', result: [{ text: 'boom' }] }],
+      }],
+    },
+  }), meta)
+  assert.equal(records[1].role, 'tool')
+  assert.equal(records[1].meta.isError, true)
+  assert.equal(records[1].text, 'boom')
+})
+
+test('Gemini: the whole conversation is only kept once across patch lines', async () => {
+  // Every turn rewrites the message list, so a 3-turn session repeats message 1
+  // three times. Import must see each message exactly once.
+  const user = { id: 'u1', type: 'user', content: [{ text: 'hello' }] }
+  const assistant = { id: 'a1', type: 'gemini', content: [{ text: 'hi' }] }
+  const lines = [
+    JSON.stringify({ sessionId: 's1', kind: 'main' }),
+    JSON.stringify({ $set: { messages: [user] } }),
+    JSON.stringify({ $set: { messages: [user, assistant] } }),
+    JSON.stringify({ $set: { messages: [user, assistant, { id: 'u2', type: 'user', content: [{ text: 'second' }] }] } }),
+  ].join('\n') + '\n'
+  const transport = memoryTransport({ '/home/tester/g.jsonl': lines })
+  const first = await readJsonlDelta(transport, '/home/tester/g.jsonl', 'gemini', { offset: 0, pending: '' })
+  assert.deepEqual(first.records.map(r => r.text), ['hello', 'hi', 'second'])
+  assert.deepEqual(first.cursor.geminiIds, ['user:u1', 'assistant:a1', 'user:u2'])
+  // A later read of the same grown file adds nothing already seen.
+  const second = await readJsonlDelta(transport, '/home/tester/g.jsonl', 'gemini', first.cursor)
+  assert.deepEqual(second.records, [])
+})
+
+test('Gemini: metadata-only files have no records at all', () => {
+  const parse = adapterFor('gemini').parse
+  assert.equal(parse(JSON.stringify({ sessionId: 's', projectHash: 'h', kind: 'main' }), meta), undefined)
+})
+
+// -------------------------------------------------------------------- Kimi Code
+
+test('Kimi: user, assistant with tool call, and its result', () => {
+  const parse = adapterFor('kimi').parse
+  const user = parse(JSON.stringify({ type: 'context.append_message', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }), meta)
+  assert.equal(user.role, 'user')
+  assert.equal(user.text, 'hi')
+  const assistant = parse(JSON.stringify({
+    type: 'context.append_message',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'think', text: 'thinking' }, { type: 'text', text: 'running' }],
+      toolCalls: [{ type: 'function', id: 'c1', function: { name: 'search', arguments: '{"q":"x"}' } }],
+    },
+  }), meta)
+  assert.equal(assistant.role, 'assistant')
+  assert.equal(assistant.meta.calls[0].name, 'search')
+  assert.equal(assistant.meta.calls[0].arguments, '{"q":"x"}')
+  const tool = parse(JSON.stringify({
+    type: 'context.append_message',
+    message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'found it' }] },
+  }), meta)
+  assert.equal(tool.role, 'tool')
+  assert.equal(tool.meta.callId, 'c1')
+  assert.equal(tool.text, 'found it')
+})
+
+test('Kimi: a metadata line produces no record', () => {
+  const parse = adapterFor('kimi').parse
+  assert.equal(parse(JSON.stringify({ type: 'metadata', protocol_version: 1 }), meta), undefined)
+})

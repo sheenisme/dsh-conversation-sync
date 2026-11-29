@@ -37,6 +37,8 @@ const FORMATS = [
   { kind: 'workbuddy', file: 'workbuddy-basic.jsonl', expect: 'Add a license header.' },
   { kind: 'trae', file: 'trae-basic.jsonl', expect: 'Refactor the parser.' },
   { kind: 'antigravity', file: 'antigravity-basic.jsonl', expect: 'Explain the build script.' },
+  { kind: 'gemini', file: 'gemini-basic.jsonl', expect: 'Summarise the release notes.' },
+  { kind: 'kimi', file: 'kimi-basic.jsonl', expect: 'Why is the build slow?' },
 ]
 
 /** Import one file and return the DSH row that received it. */
@@ -688,6 +690,11 @@ const scenarios = {
     assert(suggested.path, `suggestPath returned no path: ${JSON.stringify(suggested)}`)
     assert(suggested.path.endsWith('.jsonl'), `the suggested path is not a rollout file: ${suggested.path}`)
     assert(suggested.path.includes('.claude'), `the suggested path is outside the tool's own layout: ${suggested.path}`)
+    // Claude Code's picker takes the session id FROM THE FILE NAME and filters
+    // stems with a strict UUID regex, so a pretty name is an invisible session.
+    const stem = path.basename(suggested.path).replace(/\.jsonl$/, '')
+    assert(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(stem),
+      `the suggested file name is not a canonical UUID, so Claude Code would never list it: ${stem}`)
     const fresh = await rpc({
       action: 'pair',
       binding: {
@@ -701,6 +708,19 @@ const scenarios = {
     await fs.access(suggested.path)
     log(`bindings ok: new destination written to ${path.basename(suggested.path)}`)
 
+    // Gemini and Kimi are only discoverable inside a directory named after the
+    // project, so the suggestion has to reproduce that naming rather than drop
+    // the file into a folder we invented (verified live: Codex and Claude Code
+    // accept ours, and the layout rules come from real files on this machine).
+    const gem = await rpc({ action: 'suggestPath', machineId: 'local', kind: 'gemini' })
+    assert(gem.path.includes('/.gemini/tmp/') && gem.path.includes('/chats/'),
+      `gemini suggestion is outside the CLI's project layout: ${gem.path}`)
+    assert(/(^|\/)session-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-[0-9a-f-]{36}\.jsonl$/.test(gem.path),
+      `gemini suggestion does not follow session-<time>-<id>.jsonl: ${gem.path}`)
+    const kim = await rpc({ action: 'suggestPath', machineId: 'local', kind: 'kimi' })
+    assert(/\/wd_[a-z0-9]+_[0-9a-f]{12}\/ses_[0-9a-f-]{36}\/agents\/main\/wire\.jsonl$/.test(kim.path),
+      `kimi suggestion is outside wd_<project>_<hash>/ses_<id>/agents/main: ${kim.path}`)
+    assert(kim.stateDir, `kimi suggestion carries no state directory: ${JSON.stringify(kim)}`)
     log(`bindings ok: manual default, checkbox gated, repeat auto was a no-op, edited source imported`)
     return {
       autoSync: stored.autoSync,
@@ -710,6 +730,8 @@ const scenarios = {
       mergeBindings: onSameSession.length,
       editedAuto: autoResult2.direction,
       newer: autoResult2.comparison.newer,
+      geminiPath: gem.path.includes('/.gemini/tmp/'),
+      kimiPath: kim.path.includes('/wd_'),
     }
   },
 

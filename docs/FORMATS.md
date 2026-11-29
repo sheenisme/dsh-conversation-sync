@@ -16,7 +16,10 @@ exports a session and imports it back to prove the count survives.
 - [WorkBuddy / CodeBuddy](#workbuddy--codebuddy)
 - [TRAE](#trae)
 - [Antigravity](#antigravity)
+- [Gemini CLI](#gemini-cli)
+- [Kimi Code](#kimi-code)
 - [OpenCode](#opencode)
+- [Compressed rollouts](#compressed-rollouts)
 - [Generic JSONL and DeepSeek export](#generic-jsonl-and-deepseek-export)
 - [What a round trip guarantees](#what-a-round-trip-guarantees)
 - [Adding a format](#adding-a-format)
@@ -31,6 +34,8 @@ exports a session and imports it back to prove the count survives.
 | WorkBuddy / CodeBuddy | `~/.workbuddy/projects`, `~/.workbuddy-ai/projects`, `~/.codebuddy/projects` | one JSON object per line |
 | TRAE | `~/.trae/cli`, `~/.trae-cn/cli` | Codex-shaped rollout |
 | Antigravity | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | one JSON object per line |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | metadata line + `$set` patch lines |
+| Kimi Code | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | protocol log, one message per line |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite) | tables, not lines |
 | DeepSeek export | anywhere you saved the ZIP | ZIP of JSON |
 
@@ -101,6 +106,37 @@ and must not be used as the join key. `event_msg` rows (`task_started`,
 A rollout that was compacted keeps only `session_meta`, an encrypted
 `compaction` row and `thread_settings_applied` — three lines, no conversation.
 
+**Getting listed.** A rollout is not a session until the Codex picker accepts
+it, and the picker is stricter than the parser. Measured against Codex 0.142.5
+with `thread/list` on an isolated `CODEX_HOME`:
+
+| Header field | Accepted | Rejected |
+| --- | --- | --- |
+| `payload.source` | `"cli"` | anything else |
+| `payload.model_provider` | `"openai"` — the one name every install lists | a provider the picker does not list by default, even one declared under `[model_providers]` |
+| tool-call rows | `response_item` only | — |
+| user turns present as `event_msg` | yes | `response_item` messages alone |
+
+The provider row deserves a note: the default listing is filtered to a provider
+set, so a rollout naming a *declared but inactive* provider (`"custom"` while
+Codex runs on `"openai"`) is skipped even though `thread/list` returns it when
+asked for that provider explicitly (`modelProviders: ["custom"]`). Writing a
+provider the picker does not list by default produces a session that exists and
+cannot be seen. `openai` is the one name every install lists, so the writer
+always puts that in the header — it describes where the rollout was recorded,
+not where the user's tokens go. Switchers such as CC Switch or
+`ai-provider-switcher` rewrite exactly this field when the user changes
+provider, so their edit is a no-op on everything else in the file.
+
+So the header keeps `originator` and `cli_version` as provenance — both are
+harmless — but writes `source:"cli"` and `model_provider:"openai"`. Every user
+turn is written twice: once as a
+`response_item` `message` and once as `event_msg` (`user_message` plus
+`item_completed`), because the picker builds the title, the preview and the
+"has user text" flag from the event stream. With that shape Codex registers the
+file on its next listing by itself; no database row is written, and the title it
+shows comes from the first user message rather than from `dshTitle`.
+
 **Write.** A rollout needs its header, and `ordinal` must keep increasing across
 appends:
 
@@ -169,6 +205,94 @@ preview show what the person actually typed. `created_at` is RFC3339.
 re-wrapped, tool calls as `tool_calls` on the model step and tool output as a
 `SYSTEM` step.
 
+## Gemini CLI
+
+**Read.** A Gemini session is not a list of messages, it is a **patch log**. The
+first line is metadata —
+
+```json
+{"sessionId":"…","projectHash":"…","startTime":"…","lastUpdated":"…","kind":"main"}
+```
+
+— and every turn after it appends
+
+```json
+{"$set": {"messages": [ …the whole conversation so far… ], "lastUpdated": "…"}}
+```
+
+`$set` **replaces** the list: the loader clears its message array before
+re-adding. That is why a 24-line file can hold one conversation twelve times
+over, and why the reader de-duplicates by `role:id` across lines.
+
+Inside `messages` there is no `role`. `type` is the discriminator: `user`,
+`gemini`, and uninteresting `info`/`error`/`warning` records. Content is
+`[{text}]`. A tool call rides on the message as
+
+```json
+{"id":"c1","name":"read_file","args":{"path":"a.js"},"status":"success","result":[{"text":"…"}]}
+```
+
+so the result is attached to the call, not to a later line. The reader expands
+that into the assistant text plus one tool record per call, because DSH keeps
+results as separate messages.
+
+**Where the file goes.** Two names decide whether the CLI ever shows the chat,
+and both are owned by the tool rather than by us:
+
+- the directory is `~/.gemini/tmp/<project>/chats/`, where `<project>` is the
+  name registered in `~/.gemini/projects.json`
+  (`{"projects": {"/abs/root": "helios"}}`), or the SHA-256 of the project root
+  when the project was never registered — both schemes exist on a real machine;
+- `projectHash` in the first line is the SHA-256 of that same root
+  (verified: `b79d1ba4014d12ac…` for `…/myPapers/helios`).
+
+The session id has to agree too: it is repeated in the file name and in
+`sessionId`. A made-up project folder or a placeholder `projectHash` leaves a
+file the CLI never lists.
+
+**Write.** One metadata line, then a **single** `$set` carrying the complete
+list: the loader applies it exactly like the incremental ones, and the file
+stays linear instead of quadratic. On a second export the writer replays the
+last `$set` from disk first, so appending never loses the earlier turns.
+
+A tool result whose call is not in the conversation is dropped. Turning it into
+a user message would fabricate a turn the person never took.
+
+## Kimi Code
+
+**Read.** `wire.jsonl` is a small protocol log: a `{"type":"metadata"}` header,
+then one `{"type":"context.append_message","message":{…}}` per turn. Roles are
+`user`, `assistant`, `tool`; reasoning is a `{type:'think'}` part of the same
+message rather than its own row; a tool result is its own message carrying
+`toolCallId`. The title lives in the sibling `state.json`, not in the log.
+
+**Where the file goes.** `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl`,
+where `<workspace>` is `wd_<project>_<sha256(cwd)[:12]>` — verified against a
+real session: `wd_cosra_804a9c23b502` for `…/myPapers/CoSRA`, whose digest
+really is `804a9c23b502`. Beside the log, one level above `agents/`, sits
+`state.json`, and that file is what the CLI lists: it holds the title, the
+timestamps and `agents.main`. A wire log without it is a directory the tool
+never shows, so the writer creates it when absent and never overwrites it.
+
+**Write.** The same header, then one message per turn, with tool calls as
+`message.toolCalls[].function.{name, arguments}` (arguments stay the JSON string
+Kimi stores) and results as `role:"tool"` messages with `toolCallId`.
+
+## Compressed rollouts
+
+Codex (from 0.2.x) packs an idle rollout in place: the file becomes
+`rollout-….jsonl.zst` and only the name changes. On one real machine **61 of 272**
+Codex rollouts were compressed, seven-eighths of the sessions in some date
+folders — a scanner that only looks at `.jsonl` silently loses them.
+
+Reading is transparent: the magic `28 b5 2f fd` is checked, the frame is
+decompressed with `zlib.zstdDecompressSync` (Node ≥ 22.15), and the resulting
+text is scanned exactly like a plain file. The stored cursor is a TEXT offset,
+so a file that gets compressed later keeps a valid cursor; a cursor pointing into
+compressed bytes would land mid-frame.
+
+Writing stays plain: we always create `.jsonl`, which the tool reads as well.
+
 ## OpenCode
 
 OpenCode keeps its sessions in SQLite, not JSONL, and there are two schemas in
@@ -192,8 +316,8 @@ tool reopens.
 
 ## What a round trip guarantees
 
-The `native` scenario in CI asserts, for Claude, Codex, WorkBuddy and
-Antigravity:
+The `native` scenario in CI asserts, for Claude, Codex, WorkBuddy, Antigravity,
+Gemini and Kimi:
 
 1. The export produces at least two lines and every line carries `dshSyncId`.
 2. Reading that file back with the source tag removed yields the **same message
