@@ -106,49 +106,85 @@ and must not be used as the join key. `event_msg` rows (`task_started`,
 A rollout that was compacted keeps only `session_meta`, an encrypted
 `compaction` row and `thread_settings_applied` — three lines, no conversation.
 
-**Getting listed.** A rollout is not a session until the Codex picker accepts
-it, and the picker is stricter than the parser. Measured against Codex 0.142.5
-with `thread/list` on an isolated `CODEX_HOME`:
+**Getting listed.** A rollout file is not a session in the picker, and the
+reason is not the file at all. The VSCode extension lists conversations with
+`thread/list` and sends **`useStateDbOnly: true`** on every call — it reads
+`~/.codex/state_5.sqlite` and never scans `sessions/`. Dropping a perfect rollout
+into `sessions/` therefore stays invisible until something creates a `threads`
+row keyed by that rollout's id. Codex backfills such a row in exactly two
+places: the *scanning* `thread/list` (no `useStateDbOnly`) and `thread/resume`.
+Neither the app-server startup nor the database-only listing backfills anything.
 
-| Header field | Accepted | Rejected |
+So the export triggers a scan itself. After writing the rollout the plugin finds
+the Codex binary the UI actually runs (the extension's own copy, before `PATH`,
+because a PATH install is often an older build with a different schema), pipes
+`initialize` + `thread/list` into `codex app-server` with `CODEX_HOME` set to the
+rollout's home, and looks for the thread id in the reply. Codex then derives
+`title`, `preview` and `history_mode` from the rollout on its own. No SQLite
+write is needed, and none is attempted — the remote host may not even have a
+`sqlite3` client.
+
+**The header decides whether the conversation exists.** `session_meta` is not
+decoration; three of its fields change behaviour, measured against codex-cli
+0.173/0.174:
+
+| Field | Value | What happens otherwise |
 | --- | --- | --- |
-| `payload.source` | `"cli"` | anything else |
-| `payload.model_provider` | `"openai"` — the one name every install lists | a provider the picker does not list by default, even one declared under `[model_providers]` |
-| tool-call rows | `response_item` only | — |
-| user turns present as `event_msg` | yes | `response_item` messages alone |
+| `payload.id`, `payload.session_id` | the UUID from the **file name** | `thread/resume` answers `no rollout found for thread id …`: Codex locates a rollout by its filename, not by the header |
+| `payload.history_mode` | `"paginated"` | `"legacy"` (also the column default) or an absent key drops **every assistant message**; a bogus value drops the whole turn |
+| `payload.model_provider` | `"openai"` | a provider the picker does not list by default is skipped, even one declared under `[model_providers]` |
 
-The provider row deserves a note: the default listing is filtered to a provider
-set, so a rollout naming a *declared but inactive* provider (`"custom"` while
-Codex runs on `"openai"`) is skipped even though `thread/list` returns it when
-asked for that provider explicitly (`modelProviders: ["custom"]`). Writing a
-provider the picker does not list by default produces a session that exists and
-cannot be seen. `openai` is the one name every install lists, so the writer
-always puts that in the header — it describes where the rollout was recorded,
-not where the user's tokens go. Switchers such as CC Switch or
-`ai-provider-switcher` rewrite exactly this field when the user changes
-provider, so their edit is a no-op on everything else in the file.
+`source: "cli"` and `originator`/`cli_version` are provenance only. The title the
+picker shows comes from the first user message, not from `dshTitle`.
 
-So the header keeps `originator` and `cli_version` as provenance — both are
-harmless — but writes `source:"cli"` and `model_provider:"openai"`. Every user
-turn is written twice: once as a
-`response_item` `message` and once as `event_msg` (`user_message` plus
-`item_completed`), because the picker builds the title, the preview and the
-"has user text" flag from the event stream. With that shape Codex registers the
-file on its next listing by itself; no database row is written, and the title it
-shows comes from the first user message rather than from `dshTitle`.
+**Each turn and each message needs its event.** A `response_item` message alone
+produces no item — the transcript renders from `event_msg` events. The writer
+emits, per turn:
+
+- `event_msg`/`task_started` — this record is what *creates* the turn; without it
+  the turn does not exist. It carries `turn_id`, `root_turn_id` and
+  `turn_attribution`.
+- `turn_context` — the cwd, approval policy and model Codex resumes with.
+- the user `response_item` message, then `event_msg`/`item_completed` with
+  `item.type: "UserMessage"` and lowercase `text` blocks.
+- per assistant block a `response_item` message, then `item_completed` with
+  `item.type: "AgentMessage"`, capital-T `Text` blocks and a `phase`
+  (`commentary` before a tool call, `final_answer` on the last one).
+- `event_msg`/`task_complete` with `last_agent_message`.
+
+`ordinal` must be unique and ascending across appends; a duplicate makes Codex
+replay the same message twice, and a paginated rollout whose last record has no
+`ordinal` cannot be resumed at all. `maxOrdinal` reads the highest one on disk
+first, and a second export never adds a second `session_meta`.
+
+**What does not render, and why.** Tool activity stays as `response_item`
+`function_call`/`function_call_output` pairs. Codex derives its
+`commandExecution`/`mcpToolCall` items from records it wrote itself, and a
+synthesised `item_completed` of those types is silently dropped — verified by
+writing `CommandExecution`, `FunctionCall`, `ToolCall`, `McpToolCall` and
+`CustomToolCall` items and observing that every one vanished. `FileChange` and
+`WebSearch` items *do* project, but the conversation text is what matters, so the
+writer does not guess at tool-item shapes.
+
+**Known limit: the projection cache.** Codex caches its turn/item projection in
+`thread_history_1.sqlite`. A rollout that is *rewritten* with new turn ids keeps
+serving the old ones until that cache is cleared for the thread. Normal
+append-only use is unaffected, because appended turns get fresh ids and Codex
+picks them up.
 
 **Write.** A rollout needs its header, and `ordinal` must keep increasing across
 appends:
 
 ```
-{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"session_id":"…","cwd":"…","originator":"dsh-conversation-sync", …}}
-{"timestamp":"…","ordinal":2,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}
-{"timestamp":"…","ordinal":3,"type":"response_item","payload":{"type":"function_call","id":"…","call_id":"…","name":"…","arguments":"…"}}
+{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<uuid from the file name>","session_id":"<same>","cwd":"…","history_mode":"paginated","model_provider":"openai","originator":"dsh-conversation-sync", …}}
+{"timestamp":"…","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"<uuid>","root_turn_id":"<uuid>", …}}
+{"timestamp":"…","ordinal":3,"type":"turn_context","payload":{"turn_id":"<uuid>","root_turn_id":"<uuid>","cwd":"…", …}}
+{"timestamp":"…","ordinal":4,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}
+{"timestamp":"…","ordinal":5,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item-1","content":[{"type":"text","text":"…","text_elements":[]}]}, …}}
+{"timestamp":"…","ordinal":6,"type":"response_item","payload":{"type":"message","id":"…","role":"assistant","content":[{"type":"output_text","text":"…"}]}}
+{"timestamp":"…","ordinal":7,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"item-2","content":[{"type":"Text","text":"…"}],"phase":"final_answer"}, …}}
+{"timestamp":"…","ordinal":8,"type":"event_msg","payload":{"type":"task_complete","turn_id":"<uuid>","last_agent_message":"…"}}
 ```
-
-Appending reads the highest existing `ordinal` first (`maxOrdinal`) and continues
-above it; a second export into the same file never adds a second `session_meta`,
-because two headers make Codex treat the file as two sessions.
 
 ## WorkBuddy / CodeBuddy
 

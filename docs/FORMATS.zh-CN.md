@@ -76,39 +76,71 @@
 
 调用与输出是两行，靠 `call_id` 关联；`id` 是消息 id，绝不能拿来当关联键。`event_msg`（`task_started`、`thread_settings_applied`、`item_completed`）是界面事件，不是对话。被压缩过的 rollout 只剩 `session_meta`、一行加密的 `compaction` 和 `thread_settings_applied` —— 三行，没有对话。
 
-**能不能被列出来。** rollout 文件不等于一个会话——得先被 Codex 的选择器接受，而选择器比
-解析器严格得多。用 Codex 0.142.5 在隔离的 `CODEX_HOME` 上跑 `thread/list` 实测：
+**能不能被列出来。** rollout 文件不等于选择器里的一个会话，而且原因根本不在文件里。
+VSCode 扩展列会话时调用 `thread/list`，每次请求都带 **`useStateDbOnly: true`** ——
+它读的是 `~/.codex/state_5.sqlite`，从不扫描 `sessions/`。所以把一个完美的 rollout 丢进
+`sessions/` 里，在有人以该 rollout 的 id 建出一行 `threads` 之前，它一直是不可见的。Codex
+只在两处会补建这一行：**扫描式**的 `thread/list`（不带 `useStateDbOnly`）和 `thread/resume`。
+app-server 启动不会补，只读数据库的列表也不会补。
 
-| 头部字段 | 接受 | 拒绝 |
+所以导出会自己触发一次扫描。写完 rollout 之后，插件会去找界面真正在用的 Codex 可执行文件
+（扩展自带的那份优先于 `PATH`，因为 PATH 上装的常常是 schema 不同的旧版本），把 `initialize`
+加 `thread/list` 通过管道喂给 `codex app-server`（`CODEX_HOME` 指向该 rollout 所在的 home），
+再在回复里找这个 thread id。`title`、`preview`、`history_mode` 由 Codex 自己从 rollout 推导。
+不需要写 SQLite，代码里也没有去写 —— 远端机器上甚至可能没有 `sqlite3` 客户端。
+
+**头部决定这个会话存不存在。** `session_meta` 不是装饰；其中三个字段会改变行为，均在
+codex-cli 0.173/0.174 上实测：
+
+| 字段 | 取值 | 否则会怎样 |
 | --- | --- | --- |
-| `payload.source` | `"cli"` | 其他任何值 |
-| `payload.model_provider` | `"openai"` —— 每个安装都会列的名字 | 选择器默认不列的 provider，哪怕已在 `[model_providers]` 里声明 |
-| 用户回合以 `event_msg` 形式存在 | 有 | 只有 `response_item` 消息 |
+| `payload.id`、`payload.session_id` | **文件名**里的那个 UUID | `thread/resume` 报 `no rollout found for thread id …`：Codex 按文件名定位 rollout，不看头部 |
+| `payload.history_mode` | `"paginated"` | `"legacy"`（也是建表默认值）或该键缺失会**丢掉每一条助手消息**；写成无效值会整个轮次消失 |
+| `payload.model_provider` | `"openai"` | 选择器默认不列的 provider 会被跳过，哪怕已在 `[model_providers]` 里声明 |
 
-provider 这一行值得单独说明：默认列表会按一个 provider 集合过滤，所以一个写着
-*已声明但当前未启用* 的 provider（Codex 跑在 `"openai"` 时写 `"custom"`）的 rollout 会被
-跳过——尽管显式指定 `modelProviders: ["custom"]` 请求 `thread/list` 时它是返回的。写一个
-选择器默认不列的 provider，等于造出一个存在却看不见的会话。`openai` 是每个安装都会列的
-名字，所以写入器在头部固定用它——它描述的是「这个 rollout 是在哪记下来的」，而不是用户的
-token 流向哪里。CC Switch、`ai-provider-switcher` 这类切换器改的正是这个字段，所以它们
-的改写对文件其余部分没有任何影响。
+`source: "cli"` 以及 `originator`/`cli_version` 只是出处标记。选择器显示的标题来自第一句
+用户发言，而不是我们的 `dshTitle`。
 
-所以头部把 `originator` 和 `cli_version` 留作出处标记（两者都无害），但 `source` 写
-`"cli"`、`model_provider` 写 `"openai"`。每个用户回合写两遍：
-一遍 `response_item` 的 `message`，一遍 `event_msg`（`user_message` 加
-`item_completed`），因为选择器的标题、预览和「有没有用户发言」全取自事件流。按这个形状
-写，Codex 下次列表时会自己把文件登记进去：不用写数据库，它显示的标题来自第一句用户
-发言，而不是我们的 `dshTitle`。
+**每个轮次、每条消息都要有对应的事件。** 只有一条 `response_item` 消息是产生不出条目的 ——
+对话面板是按 `event_msg` 事件渲染的。写入器对每个轮次依次写：
+
+- `event_msg`/`task_started` —— 这条记录才**创建**轮次；没有它这个轮次根本不存在。它带
+  `turn_id`、`root_turn_id` 和 `turn_attribution`。
+- `turn_context` —— Codex 恢复时使用的 cwd、审批策略和模型。
+- 用户的 `response_item` 消息，然后 `event_msg`/`item_completed`，`item.type` 为
+  `"UserMessage"`，正文块用**小写** `text`。
+- 每个助手段落一条 `response_item` 消息，然后 `item_completed`，`item.type` 为
+  `"AgentMessage"`，正文块用**大写** `Text`，并带 `phase`（工具调用前是 `commentary`，
+  最后一段是 `final_answer`）。
+- `event_msg`/`task_complete`，带 `last_agent_message`。
+
+`ordinal` 在追加过程中必须唯一且递增；重复会让 Codex 把同一条消息重放两次，而分页式 rollout
+的最后一条记录若没有 `ordinal` 就完全无法恢复。`maxOrdinal` 会先读出磁盘上已有的最大值，第二
+次导出也绝不会再写一个 `session_meta`。
+
+**哪些内容不会渲染，以及为什么。** 工具活动只保留为 `response_item` 的
+`function_call`/`function_call_output` 对。Codex 的 `commandExecution`/`mcpToolCall` 条目是
+从它自己写的记录推导出来的，伪造这两种 `item_completed` 会被静默丢弃 —— 实测写入
+`CommandExecution`、`FunctionCall`、`ToolCall`、`McpToolCall`、`CustomToolCall` 五种条目，
+五种全部消失。`FileChange` 和 `WebSearch` 条目**确实**能投影出来，但对话正文才是重点，所以
+写入器不去猜工具条目的形状。
+
+**已知限制：投影缓存。** Codex 把轮次/条目投影缓存在 `thread_history_1.sqlite` 里。一个被
+**重写**、换上新 turn id 的 rollout，在被清掉该 thread 的缓存之前，Codex 会一直返回旧 id。
+正常的追加式使用不受影响，因为追加出来的轮次拿到的是全新 id，Codex 会自己收进去。
 
 **写出。** rollout 需要头部，且 `ordinal` 在追加时要继续递增：
 
 ```
-{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"session_id":"…","cwd":"…","originator":"dsh-conversation-sync", …}}
-{"timestamp":"…","ordinal":2,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}
-{"timestamp":"…","ordinal":3,"type":"response_item","payload":{"type":"function_call","id":"…","call_id":"…","name":"…","arguments":"…"}}
+{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<文件名里的 uuid>","session_id":"<同一个>","cwd":"…","history_mode":"paginated","model_provider":"openai","originator":"dsh-conversation-sync", …}}
+{"timestamp":"…","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"<uuid>","root_turn_id":"<uuid>", …}}
+{"timestamp":"…","ordinal":3,"type":"turn_context","payload":{"turn_id":"<uuid>","root_turn_id":"<uuid>","cwd":"…", …}}
+{"timestamp":"…","ordinal":4,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}
+{"timestamp":"…","ordinal":5,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item-1","content":[{"type":"text","text":"…","text_elements":[]}]}, …}}
+{"timestamp":"…","ordinal":6,"type":"response_item","payload":{"type":"message","id":"…","role":"assistant","content":[{"type":"output_text","text":"…"}]}}
+{"timestamp":"…","ordinal":7,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"item-2","content":[{"type":"Text","text":"…"}],"phase":"final_answer"}, …}}
+{"timestamp":"…","ordinal":8,"type":"event_msg","payload":{"type":"task_complete","turn_id":"<uuid>","last_agent_message":"…"}}
 ```
-
-追加前先读出已有的最大 `ordinal`（`maxOrdinal`），从它上面继续编号；第二次导出到同一文件绝不会再写一个 `session_meta`，因为两个头部会让 Codex 把文件当成两个会话。
 
 ## WorkBuddy / CodeBuddy
 

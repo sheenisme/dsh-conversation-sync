@@ -561,3 +561,64 @@ test('scanMachine(): preview is longer than 400 characters when enough real text
   const row = sessions.find(s => s.path === file)
   assert.ok(row.preview.length > 400, `expected a preview over 400 chars, got ${row.preview.length}`)
 })
+
+test('scanMachine(): a header longer than the head window still yields thread_source', async () => {
+  // The bug this pins down, measured on a real machine: Codex puts its whole
+  // `session_meta` on line one — 19.7–22.3 KB, because base instructions, the
+  // skills catalogue and world state all live in it — while a remote inspect()
+  // fetched only 8 KB. That window stops INSIDE line one, JSONL means nothing
+  // until a line ends, so `thread_source` was never seen and 12 automated
+  // guardian reviews listed as conversations the user had written. Codex's own
+  // picker showed 4; our list showed 16.
+  //
+  // The fixture makes the header deliberately bigger than the window so the
+  // assertion cannot pass by accident of a larger constant.
+  const header = 'x'.repeat(24000)
+  const meta = JSON.stringify({
+    type: 'session_meta',
+    payload: {
+      session_id: 'thread-guardian',
+      cwd: '/work/proj',
+      thread_source: 'guardian_review',
+      source: { subagent: { other: 'guardian' } },
+      instructions: header,
+    },
+  })
+  const user = JSON.stringify({
+    type: 'response_item',
+    payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'a real question' }] },
+  })
+  const body = `${meta}\n${user}\n`
+  assert.ok(meta.length > 8192, 'fixture header must exceed the old 8 KB window')
+  const file = '/home/u/.codex/sessions/2026/01/01/rollout-guardian.jsonl'
+  const files = { [file]: body }
+  const calls = { inspect: 0, read: 0 }
+  const transport = {
+    kind: 'ssh',
+    async home() { return '/home/u' },
+    async findFiles(dir, depth, suffix) {
+      const prefix = `${dir}/`
+      const endings = Array.isArray(suffix) ? suffix : [suffix]
+      return Object.keys(files).filter(f => f.startsWith(prefix) && endings.some(e => f.endsWith(e)))
+        .map(full => ({ path: full, name: full.split('/').pop(), isDirectory: false }))
+    },
+    async inspect() {
+      calls.inspect++
+      // The pre-fix transport: a fixed 8 KB head, stopping inside line one.
+      return { size: body.length, mtimeMs: 1700000000000, count: 2, head: Buffer.from(body).subarray(0, 8192) }
+    },
+    async read(_file, offset = 0, length = Infinity) {
+      calls.read++
+      return Buffer.from(body).subarray(offset, offset + length)
+    },
+    async stat() { return undefined },
+    async list() { return [] },
+    async close() {},
+  }
+  const { sessions, errors } = await scanMachine({ id: 'ssh:u' }, { transport })
+  assert.deepEqual(errors, [])
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].threadSource, 'guardian_review', 'thread_source must survive a truncated head window')
+  assert.equal(sessions[0].title, 'a real question')
+  assert.ok(calls.read >= 1, 'the truncated first line must be finished with a read, not guessed at')
+})

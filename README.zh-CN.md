@@ -65,7 +65,11 @@ OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活
 每种工具的行格式都不一样，同步必须按各自的格式来：Claude Code 的文件需要
 `parentUuid` 链和 `tool_use`/`tool_result` 块，Codex 的 rollout 需要 `session_meta`
 和递增的 `ordinal`，Gemini 的文件是补丁日志，`$set` 行会整份替换消息列表。压缩过的
-rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，不读它就等于漏掉大部分会话。逐工具、逐字段的规则见 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
+rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，不读它就等于漏掉大部分会话。
+
+Codex 在导出之后还需要一步：它的编辑器选择器从 `state_5.sqlite` 读会话列表，从不扫描
+rollout 目录，所以插件在写完之后会让 Codex 重新扫描一次。少了这一步，对话就在磁盘上、
+却不在选择器里。逐工具、逐字段的规则见 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
 
 ## 安全性
 
@@ -86,7 +90,7 @@ rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，�
 npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
-247 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十三个
+264 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十四个
 场景驱动真实的 RPC 接口。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。
 
