@@ -74,8 +74,13 @@ Each tool gets a different line shape, and syncing has to respect it: a Claude
 Code file needs `parentUuid` chains and `tool_use`/`tool_result` blocks, a Codex
 rollout needs `session_meta` plus ascending `ordinal` values, and a Gemini file
 is a patch log whose `$set` lines replace the whole message list. Compressed
-rollouts (`.jsonl.zst`) are read as-is — Codex packs older sessions in place. The exact rules,
-per tool and per field, are in [docs/FORMATS.md](docs/FORMATS.md).
+rollouts (`.jsonl.zst`) are read as-is — Codex packs older sessions in place.
+
+Codex needs one extra step after an export: its editor picker lists sessions
+from `state_5.sqlite` and never scans the rollout directory, so the plugin asks
+Codex to rescan the rollout once it is written. Without that the conversation is
+on disk but not in the picker. The exact rules, per tool and per field, are in
+[docs/FORMATS.md](docs/FORMATS.md).
 
 ## Safety
 
@@ -102,8 +107,8 @@ completely or not at all:
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-247 unit tests cover the pure modules; CI additionally installs the packed plugin
-into five real DSH releases and drives the actual RPC surface through thirteen
+264 unit tests cover the pure modules; CI additionally installs the packed plugin
+into five real DSH releases and drives the actual RPC surface through fourteen
 scenarios. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing) for what each CI job
 proves and how to run the harness locally.
 

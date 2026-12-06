@@ -735,6 +735,155 @@ const scenarios = {
     }
   },
 
+  /**
+   * The Codex contract, which no unit test can prove: Codex's own picker reads
+   * `state_5.sqlite`, not the rollouts, so an exported conversation is invisible
+   * until a `threads` row exists — and the transcript only renders if each turn
+   * opens with `task_started` and each message closes with `item_completed`.
+   * Measured on codex-cli 0.173/0.174: without `history_mode: 'paginated'` every
+   * assistant message silently disappears, and a turn without `task_started`
+   * does not exist at all. This scenario asserts the SHAPE that makes those
+   * three failures impossible, on the real export path rather than a fixture.
+   */
+  async codex(args, rpc) {
+    const format = FORMATS.find(item => item.kind === 'codex')
+    const { row } = await importFile(rpc, args, format)
+    // Codex resolves a thread id from the FILE NAME, so the destination has to
+    // carry a canonical UUID — a pretty name is an unopenable conversation.
+    const suggested = await rpc({ action: 'suggestPath', machineId: 'local', kind: 'codex' })
+    const target = suggested.path
+    const uuid = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(path.basename(target))?.[1]
+    assert(uuid, `the suggested Codex path carries no UUID, so Codex would never open it: ${target}`)
+
+    const paired = await rpc({
+      action: 'pair',
+      binding: { machineId: 'local', externalPath: target, kind: 'codex', direction: 'out', dshSessionIds: [row.id] },
+    })
+    const result = paired.result ?? paired
+    assert(!result.error, `codex export failed: ${JSON.stringify(result)}`)
+    assert((result.written ?? 0) > 0, `codex export wrote nothing: ${JSON.stringify(result)}`)
+
+    const lines = (await fs.readFile(target, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const meta = lines[0]
+    assert(meta.type === 'session_meta', `the rollout does not open with session_meta: ${meta.type}`)
+    // A rollout whose header id differs from its file name is never found by
+    // `thread/resume` ("no rollout found for thread id …") and never listed.
+    assert(meta.payload.id === uuid, `the header id ${meta.payload.id} does not match the file name ${uuid}`)
+    assert(meta.payload.session_id === uuid, `the header session_id ${meta.payload.session_id} does not match ${uuid}`)
+    // 'legacy' (and an absent key) drops every assistant message; 'paginated'
+    // is what the Codex CLI itself writes.
+    assert(meta.payload.history_mode === 'paginated',
+      `history_mode must be "paginated" or Codex hides every answer: ${meta.payload.history_mode}`)
+
+    const payloads = lines.map(line => line.payload ?? {})
+    const turns = payloads.filter(payload => payload.type === 'task_started')
+    // One turn per user message: a turn that never opens does not exist to
+    // Codex, and an extra one shows a phantom turn in the picker.
+    const userMessages = payloads.filter(payload => payload.type === 'message' && payload.role === 'user')
+    assert(turns.length === userMessages.length,
+      `${userMessages.length} user message(s) produced ${turns.length} turn(s)`)
+    assert(turns.length >= 1, 'the export produced no turn at all')
+    for (const turn of turns) {
+      assert(turn.turn_id && turn.root_turn_id === turn.turn_id,
+        `a turn is missing its ids: ${JSON.stringify(turn)}`)
+      assert(turn.turn_attribution?.turn_id === turn.turn_id, 'turn_attribution disagrees with turn_id')
+    }
+    // Item events are what make a message exist. A user item without a matching
+    // assistant item is the exact shape that lost every answer.
+    const completed = payloads.filter(payload => payload.type === 'item_completed')
+    // `thread_id` sits on the event, not inside the item; Codex uses it to
+    // attach the item to a thread, so a stale value silently orphans it.
+    for (const payload of completed) {
+      assert(payload.thread_id === uuid, `an item points at ${payload.thread_id} instead of the thread ${uuid}`)
+    }
+    const items = completed.map(payload => payload.item)
+    const users = items.filter(item => item.type === 'UserMessage')
+    const answers = items.filter(item => item.type === 'AgentMessage')
+    assert(users.length >= 1, 'no UserMessage item was written')
+    assert(answers.length >= 1, 'no AgentMessage item was written')
+    for (const item of answers) {
+      assert(item.phase, `an AgentMessage carries no phase, so Codex marks the turn unfinished: ${JSON.stringify(item)}`)
+      assert(item.content?.[0]?.type === 'Text', `the assistant block must be capital-T Text: ${JSON.stringify(item.content?.[0])}`)
+    }
+    for (const item of users) {
+      assert(item.content?.[0]?.type === 'text', `the user block must be lowercase text: ${JSON.stringify(item.content?.[0])}`)
+    }
+    // The ordinal is a sequence, not a decoration: Codex refuses to resume a
+    // paginated rollout whose last record has no ordinal, and duplicates make
+    // the projection replay the same message twice.
+    const ordinals = lines.map(line => line.ordinal)
+    assert(ordinals.every(value => Number.isInteger(value)), 'a record carries no ordinal')
+    assert(new Set(ordinals).size === ordinals.length, `duplicate ordinals in the rollout: ${ordinals.length} records`)
+
+    // A "both" binding imports and exports in the same run. The import used to
+    // leave the export cursor behind, so the freshly imported records were
+    // rendered straight back — a 6-record import produced 14 duplicate ordinals.
+    const bothUuid = 'aaaaaaaa-bbbb-7ccc-8ddd-eeeeffff0001'
+    const bothTarget = path.join(args.home, 'codex-both', `rollout-2026-01-02T03-04-05-${bothUuid}.jsonl`)
+    // Seed the file with our own export, then strip the echo guard so it looks
+    // like a rollout written by Codex itself. That is what a "both" binding
+    // meets in the field: records the plugin has never seen, sitting in a file
+    // it also owns.
+    const seed = await rpc({
+      action: 'pair',
+      binding: { machineId: 'local', externalPath: bothTarget, kind: 'codex', direction: 'out', dshSessionIds: [row.id] },
+    })
+    const seedId = (seed.binding ?? seed.result?.binding)?.id
+    assert(seedId, `the seed export returned no binding: ${JSON.stringify(seed)}`)
+    const seeded = lines.length
+    const stripped = (await fs.readFile(bothTarget, 'utf8')).split('\n').filter(Boolean).map(line => {
+      const copy = JSON.parse(line)
+      delete copy.dshSyncId
+      delete copy.dshTitle
+      return JSON.stringify(copy)
+    })
+    await fs.writeFile(bothTarget, stripped.join('\n') + '\n')
+    const before = await rpc({ action: 'sessions', force: true })
+    const beforeCount = (before.dsh ?? []).find(item => item.id === row.id)?.count ?? 0
+
+    await rpc({ action: 'setBinding', id: seedId, direction: 'both' })
+    const both = await rpc({ action: 'sync', id: seedId })
+    const bothResult = both.results?.[0] ?? both
+    assert(!bothResult.error, `a both-direction codex sync failed: ${JSON.stringify(bothResult)}`)
+    // The import half must have read the stripped records …
+    assert((bothResult.imported ?? 0) > 0, `the import half of a both sync read nothing: ${JSON.stringify(bothResult)}`)
+    const after = await rpc({ action: 'sessions', force: true })
+    const afterCount = (after.dsh ?? []).find(item => item.id === row.id)?.count ?? 0
+    assert(afterCount > beforeCount,
+      `the import half of a both sync appended nothing (${beforeCount} -> ${afterCount})`)
+    // … and the export half must NOT hand them straight back. The cursor used to
+    // stay at zero, so a 6-record import produced 14 duplicate ordinals and a
+    // second copy of every message in the file Codex then reads.
+    const roundTrip = (await fs.readFile(bothTarget, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    assert(roundTrip.length === seeded,
+      `a both-direction sync appended a second copy of what it just imported: ${seeded} -> ${roundTrip.length} record(s)`)
+    const again = roundTrip.map(line => line.ordinal)
+    assert(again.every(value => Number.isInteger(value)), 'the re-written rollout lost an ordinal')
+    assert(new Set(again).size === again.length,
+      `a both-direction sync duplicated ${again.length - new Set(again).size} ordinal(s)`)
+    // A deleted rollout must be rebuilt from DSH. The export cursor used to
+    // survive the deletion, so every later sync reported success while writing
+    // nothing — the conversation silently never came back.
+    await fs.rm(bothTarget, { force: true })
+    const rebuilt = await rpc({ action: 'sync', id: seedId })
+    const rebuiltResult = rebuilt.results?.[0] ?? rebuilt
+    assert(!rebuiltResult.error, `rebuilding a deleted rollout failed: ${JSON.stringify(rebuiltResult)}`)
+    assert((rebuiltResult.written ?? 0) > 0, `a deleted rollout was not rebuilt: ${JSON.stringify(rebuiltResult)}`)
+    const again2 = (await fs.readFile(bothTarget, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    // The rebuild re-renders the whole DSH session, which by now also holds the
+    // records this scenario imported, so the count grows; what must hold is that
+    // the file is a complete, ordered rollout again rather than empty or short.
+    assert(again2.length >= seeded, `the rebuilt rollout is incomplete: ${seeded} -> ${again2.length} record(s)`)
+    assert(again2[0].type === 'session_meta', 'the rebuilt rollout lost its header')
+    const rebuiltOrdinals = again2.map(line => line.ordinal)
+    assert(new Set(rebuiltOrdinals).size === rebuiltOrdinals.length, 'the rebuilt rollout has duplicate ordinals')
+    assert(again2.some(line => line.payload?.type === 'item_completed'),
+      'the rebuilt rollout has no item_completed, so Codex would show no messages')
+
+    log(`codex ok: ${lines.length} row(s), ${turns.length} turn(s), ${items.length} item(s), ordinals unique`)
+    return { rows: lines.length, turns: turns.length, items: items.length, historyMode: meta.payload.history_mode }
+  },
+
   async reimport(args, rpc) {
     const format = FORMATS[0]
     const { row, binding } = await importFile(rpc, args, format)

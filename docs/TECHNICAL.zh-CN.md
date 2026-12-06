@@ -214,7 +214,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 247 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 264 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -226,8 +226,14 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 的会话）、当 `settings.section` 条目未注册时、或当某个 `en`/`zh` 键发生漂移时，测试都会失败。
 `test/native.test.js` 覆盖 `lib/native.js` 里的写出器：它断言每种工具要求的信封（Claude Code
 需要 `parentUuid` 链和 `cwd`，Codex 需要 `session_meta` 与递增的 `ordinal`）、追加时继续
-编号而不是重复使用，以及工具结果绝不会变成用户消息。CI 的 `native` 场景把闭环补上：导出一个
-会话再导入回来，于是连真实工具都会拒绝的形状会让构建失败。
+编号而不是重复使用，以及工具结果绝不会变成用户消息。对 Codex 来说这层信封不是装饰：
+`history_mode: 'paginated'` 决定助手消息到底存不存在，`task_started` 记录才是「一个轮次」的
+来源，`item_completed` 事件才是「一条消息」的来源，所以 `test/native.test.js` 断言的是完整的
+记录序列，而不只是头部是否存在。`test/codex-backfill.test.js` 覆盖选择器的刷新：Codex 自己的
+界面从 `state_5.sqlite` 读会话列表、从不扫描 rollout 目录，因此导出的 rollout 在工具扫描之前
+是不可见的。测试钉住了它生成的脚本（两个 JSON-RPC 调用、`CODEX_HOME` 导出、先搜扩展目录再
+搜 `PATH`），以及没有 shell 的机器会被跳过，而不是在本地对着远程路径执行。CI 的 `native`
+场景把闭环补上：导出一个会话再导入回来，于是连真实工具都会拒绝的形状会让构建失败。
 
 `scripts/ci/` 存放 harness 级别的检查，正是它们能抓住单元测试 fixture 抓不到的格式 bug：
 
@@ -236,7 +242,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | `install-dsh.mjs` | 安装一个 DSH 版本，使其能在纯 Node 下真正运行——它从 registry 读取 `@deepseek-ai/dsh-app-boot` 的 peer 范围，因为 npm 不会安装传递依赖的 peer |
 | `harness.mjs` | 共享的 profile 引导、健康行等待、激活检查与 auth-cookie 握手 |
 | `boot-check.mjs` | 「这个 DSH 版本是否支持插件」：安装、启动、导入、回读 |
-| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
+| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
 
 `.github/workflows/ci.yml` 运行三个 job：
 
@@ -416,6 +422,22 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 起点。因此每次重复同步都会重新导出那一条消息，`both` 绑定每运行一次，文件就多出一行重复。
 现在游标以排他方式存储（`seq + 1`），并且 `safety` 场景断言第二次运行 `both` 时导入 0、
 写入 0。
+
+另外两个游标 bug 是在真机上跑验收流程时发现的，都由 `codex` 场景钉住：
+
+- **`both` 会把刚导入的内容再导出回去。** `syncIn` 把外部记录追加进 DSH 后没有推进
+  `state.outSeqs`，于是同一次同步里的导出环节立刻把它们重新渲染了一遍：6 条记录的导入得到
+  `imported: 6, written: 6`，rollout 里出现 14 个重复的 `ordinal`——而重复的 ordinal 会让
+  Codex 把同一条消息重放两次。现在 `syncIn` 的每个分支都会把 `state.outSeqs[id]` 推进到
+  刚追加的最后一条 seq。
+- **被删掉的 rollout 永远不会重建。** 游标只有在它计数的那份文件还在时才有意义。用户删掉
+  rollout（或某次失败的同步把它截断）之后，游标仍指向文件末尾之外，于是后续每次同步都报告
+  成功却什么都没写。现在 `syncOut` 在目标文件不存在或为空时重置该会话的游标。
+
+`codex` 场景同时断言了 Codex 自己强制的 rollout 契约：头部 id 必须等于文件名里的 UUID
+（`thread/resume` 按文件名定位 rollout，而不是按 `session_meta.id`）、`history_mode` 必须是
+`paginated` 否则所有助手消息会被静默丢弃、每条用户消息要开一个 `task_started` 轮次、每条
+消息要以 `item_completed` 收尾、ordinal 必须唯一。
 
 ## 为什么侧边栏条目需要一个 `key`
 

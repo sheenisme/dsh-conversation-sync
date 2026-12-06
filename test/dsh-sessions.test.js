@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { listDshSessions, readDshSessionMessages, readDshSessionTitle, dshSessionExists, inspectDshLog, countDshEvents } from '../lib/dsh-sessions.js'
+import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, dshSessionExists, inspectDshLog, countDshEvents } from '../lib/dsh-sessions.js'
 
 /** Minimal in-memory persistence/session facade for one or more logs. */
 function facade(logs, { failStat = false, failOpen = false, title } = {}) {
@@ -207,4 +207,64 @@ test('readDshSessionTitle(): a live session is read from memory, not the log', a
   const { persistence } = facade({})
   const sessions = { get: id => (id === 'live' ? live : undefined) }
   assert.equal(await readDshSessionTitle({ persistence, sessions, sessionId: 'live' }), 'Live name')
+})
+
+
+test('readDshSessionExchanges(): the answer is exported, not the reasoning', async () => {
+  // DSH stores a model step as [reasoning, text] blocks. Joining both made every
+  // exported Codex/Claude transcript open with "The user asked what code name we
+  // just set..." before the actual reply.
+  const events = [{
+    seq: 1,
+    time: 1,
+    type: 'assistant/message',
+    data: {
+      turn: 1,
+      step: 1,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'reasoning', text: 'The user asks for the code name.' }, { type: 'text', text: '蓝鲸-42。' }],
+        source: { kind: 'model' },
+      },
+    },
+  }]
+  const { persistence, sessions } = facade({ s1: events })
+  const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
+  assert.deepEqual(exchanges.map(e => e.text), ['蓝鲸-42。'])
+})
+
+test('readDshSessionExchanges(): reasoning is the fallback when a step said nothing', async () => {
+  // An interrupted step has reasoning but no answer; dropping it entirely would
+  // leave a hole in the transcript where the model did think.
+  const events = [{
+    seq: 1,
+    time: 1,
+    type: 'assistant/message',
+    data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: 'still thinking' }] } },
+  }]
+  const { persistence, sessions } = facade({ s1: events })
+  const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
+  assert.deepEqual(exchanges.map(e => e.text), ['still thinking'])
+})
+
+test('readDshSessionExchanges(): harness context in the user seat is not a user turn', async () => {
+  // DSH writes the cwd/sandbox preamble as source.kind 'runtime-context' and the
+  // skills list as 'skill-catalog', both with role 'user'. Exporting them put two
+  // <system-reminder> turns before the first real question.
+  const events = [
+    { seq: 0, time: 0, type: 'user/message', data: { role: 'user', id: 'u0', source: { kind: 'user' }, content: [{ type: 'text', text: 'real question' }] } },
+    { seq: 1, time: 1, type: 'user/message', data: { role: 'user', id: 'u1', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>\ncwd' }] } },
+    { seq: 2, time: 2, type: 'user/message', data: { role: 'user', id: 'u2', source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '<system-reminder>\nskills' }] } },
+  ]
+  const { persistence, sessions } = facade({ s1: events })
+  const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
+  assert.deepEqual(exchanges.map(e => e.text), ['real question'])
+})
+
+test('readDshSessionExchanges(): a message with no source still counts as the user', async () => {
+  // Older logs predate `source.kind`; treating "no source" as injected would
+  // silently empty every one of them.
+  const { persistence, sessions } = facade({ s1: [userMessage(0, 'old log question')] })
+  const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
+  assert.deepEqual(exchanges.map(e => e.text), ['old log question'])
 })

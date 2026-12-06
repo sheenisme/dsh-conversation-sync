@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { SyncRollback, diagnoseFailure } from '../lib/rollback.js'
+import { SyncRollback, diagnoseFailure, preflight } from '../lib/rollback.js'
 import { memoryTransport } from './helpers.js'
 
 test('diagnoseFailure(): maps common errors to reason + retry conditions', () => {
@@ -19,15 +19,35 @@ test('diagnoseFailure(): maps common errors to reason + retry conditions', () =>
 
 test('SyncRollback.begin(): backs up external file before write (out direction)', async () => {
   const t = memoryTransport({ '/remote/s.jsonl': 'original\n' })
+  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-backup-'))
   const rb = new SyncRollback()
   const snap = await rb.begin({
     bindingId: 'b/1', direction: 'out', externalPath: '/remote/s.jsonl',
-    backupRoot: '/backups', externalTransport: t,
+    backupRoot, externalTransport: t,
   })
   assert.equal(snap.external.existed, true)
   assert.equal(snap.external.bytes, 'original\n'.length)
-  assert.match(snap.external.backupPath, /^\/backups\/b_1\//)
-  assert.equal(t._store.get(snap.external.backupPath).toString(), 'original\n')
+  assert.match(snap.external.backupPath, /b_1\//)
+  // The backup lands on the LOCAL disk even when the source is remote: a
+  // transport-side copy tried to mkdir the local backup root on the remote host.
+  assert.equal(await fs.readFile(snap.external.backupPath, 'utf8'), 'original\n')
+  assert.equal(t._store.has(snap.external.backupPath), false)
+})
+
+test('SyncRollback.begin(): an SSH backup never asks the remote to create the local root', async () => {
+  const t = memoryTransport({ '/home/u/.codex/s.jsonl': 'remote\n' })
+  t.kind = 'ssh'
+  const calls = []
+  const realMkdir = t.mkdir.bind(t)
+  t.mkdir = async dir => { calls.push(dir); return realMkdir(dir) }
+  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-backup-'))
+  const rb = new SyncRollback()
+  const snap = await rb.begin({
+    bindingId: 'b-ssh', direction: 'out', externalPath: '/home/u/.codex/s.jsonl',
+    backupRoot, externalTransport: t,
+  })
+  assert.deepEqual(calls, [])
+  assert.equal(await fs.readFile(snap.external.backupPath, 'utf8'), 'remote\n')
 })
 
 test('SyncRollback.begin(): no backup attempted for import (in direction)', async () => {
@@ -42,10 +62,11 @@ test('SyncRollback.begin(): no backup attempted for import (in direction)', asyn
 
 test('SyncRollback.fail(): restores external bytes and reports failure', async () => {
   const t = memoryTransport({ '/remote/s.jsonl': 'original\n' })
+  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-backup-'))
   const rb = new SyncRollback()
   const snap = await rb.begin({
     bindingId: 'b3', direction: 'out', externalPath: '/remote/s.jsonl',
-    backupRoot: '/backups', externalTransport: t,
+    backupRoot, externalTransport: t,
   })
   await t.write('/remote/s.jsonl', 'corrupted\n') // simulate failed partial write
   const { failure, report } = await rb.fail(snap, new Error('network dropped'), { path: '/remote/s.jsonl' }, { externalTransport: t })
@@ -58,10 +79,11 @@ test('SyncRollback.fail(): restores external bytes and reports failure', async (
 
 test('SyncRollback.fail(): backup failure aborts begin before any write', async () => {
   const t = memoryTransport({ '/remote/s.jsonl': 'x' })
-  t.copyToBackup = async () => { throw new Error('EACCES') }
+  t.read = async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
+  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-backup-'))
   const rb = new SyncRollback()
   await assert.rejects(
-    rb.begin({ bindingId: 'b4', direction: 'out', externalPath: '/remote/s.jsonl', backupRoot: '/backups', externalTransport: t }),
+    rb.begin({ bindingId: 'b4', direction: 'out', externalPath: '/remote/s.jsonl', backupRoot, externalTransport: t }),
     /backup failed/,
   )
 })
@@ -159,4 +181,28 @@ test('diagnoseFailure(): a file where a directory belongs is explained, not raw 
 test('diagnoseFailure(): EEXIST from mkdir takes the same file-in-the-way path', () => {
   const error = Object.assign(new Error("EEXIST: file already exists, mkdir '/tmp/blocker'"), { code: 'EEXIST' })
   assert.match(diagnoseFailure(error, { path: '/tmp/blocker/out.jsonl' }).reason, /a file is in the way of a directory/)
+})
+
+test('preflight(): the data root is created with local fs, never through the SSH transport', async () => {
+  // A real SSH import failed with "mkdir: cannot create directory '/Users':
+  // Permission denied" because the pre-flight asked the REMOTE transport to
+  // create the LOCAL DSH_HOME. Every local home under /tmp hid it, since /tmp
+  // exists on both machines. The transport must not be asked at all.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-preflight-'))
+  const transport = memoryTransport({ '/remote/rollout.jsonl': '{"a":1}\n' })
+  const asked = []
+  transport.mkdir = async target => { asked.push(target); throw new Error("mkdir: cannot create directory '/Users': Permission denied") }
+
+  const ready = await preflight({
+    direction: 'in',
+    binding: { kind: 'codex', externalPath: '/remote/rollout.jsonl' },
+    transport,
+    machine: { id: 'ssh:remote', kind: 'ssh' },
+    dataRoot: path.join(root, 'conversation-sync'),
+  })
+
+  assert.equal(ready.ok, true, JSON.stringify(ready.failure))
+  assert.deepEqual(asked, [], 'the SSH transport must not be used for a local path')
+  await fs.access(path.join(root, 'conversation-sync', 'backups'))
+  await fs.rm(root, { recursive: true, force: true })
 })

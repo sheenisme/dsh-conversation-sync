@@ -272,7 +272,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 247 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 264 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -281,7 +281,17 @@ pins the listing contract (a row's `count` is messages, never raw events) and th
 `lib/native.js`: it asserts the ENVELOPE each tool requires (a `parentUuid` chain
 and `cwd` for Claude Code, `session_meta` plus ascending `ordinal` for Codex),
 that appending continues the numbering instead of reusing it, and that a tool
-result never turns into a user message. The `native` CI scenario closes the loop
+result never turns into a user message. For Codex the envelope is not cosmetic:
+`history_mode: 'paginated'` decides whether assistant messages exist at all, a
+`task_started` record is what creates a turn, and an `item_completed` event is
+what creates a message, so `test/native.test.js` asserts the exact record
+sequence rather than just the presence of a header.
+`test/codex-backfill.test.js` covers the picker refresh: Codex's own UI lists
+conversations from `state_5.sqlite` and never scans the rollout directory, so an
+exported rollout stays invisible until the tool scans it. The test pins the
+script it generates (both JSON-RPC calls, the `CODEX_HOME` export, the extension
+directories searched before `PATH`) and that a machine without a shell is skipped
+rather than run locally against a remote path. The `native` CI scenario closes the loop
 by exporting a session and importing it back, so a shape the real tool would
 reject fails the build. `test/openssh.test.js` drives the system-ssh
 transport through a stand-in `ssh` on PATH, so the command building, shell
@@ -300,7 +310,7 @@ that unit fixtures cannot:
 | `install-dsh.mjs` | installs one DSH version so it can actually run under plain Node — it reads `@deepseek-ai/dsh-app-boot`'s peer ranges from the registry, because npm does not install the peers of a transitive package |
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
@@ -529,6 +539,29 @@ treats `fromSeq` as an **inclusive** start. Every repeat sync therefore re-expor
 that one message, and a `both` binding grew its file by one duplicate line each
 time it ran. The cursor is now stored exclusive (`seq + 1`), and the `safety`
 scenario asserts that a second `both` pass imports 0 and writes 0.
+
+Two more cursor bugs were found by running the acceptance flow against a real
+remote host, and both are pinned by the `codex` scenario:
+
+- **A `both` sync re-exported what it had just imported.** `syncIn` appended the
+  external records to DSH but left `state.outSeqs` untouched, so the export leg
+  running in the same sync rendered them straight back. A six-record import
+  produced `imported: 6, written: 6` and fourteen duplicate `ordinal` values in
+  the rollout — and a duplicate ordinal makes Codex replay the same message
+  twice. Every branch of `syncIn` now advances `state.outSeqs[id]` to the last
+  seq it just appended.
+- **A deleted rollout was never rebuilt.** The cursor is only meaningful while
+  the file it counts into still exists. After a user removed the rollout (or a
+  failed sync truncated it), the cursor still pointed past the end, so every
+  later sync reported success while writing nothing. `syncOut` now resets the
+  cursor for a session when the target file is absent or empty.
+
+The `codex` scenario asserts both, plus the rollout contract Codex itself
+enforces: the header id must equal the UUID in the file name (`thread/resume`
+locates a rollout by name, not by `session_meta.id`), `history_mode` must be
+`paginated` or every assistant message is silently dropped, each user message
+must open a `task_started` turn, each message must close with an
+`item_completed`, and ordinals must be unique.
 
 ## Why the sidebar entry needs a `key`
 

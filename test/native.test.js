@@ -92,14 +92,38 @@ test('codex: a rollout opens with session_meta and numbers every item', () => {
   assert.equal(header.payload.cwd, '/work')
   const items = lines.slice(1)
   assert.deepEqual(items.map(item => item.ordinal), items.map((_, index) => index + 1))
-  // Codex decides whether a thread has user text from its EVENT stream, not
-  // from `response_item` messages alone, so every user turn is also written as
-  // `event_msg`/`user_message` + `event_msg`/`item_completed` (see m11340 #4:
-  // a rollout with user turns only as response_item listed with an empty
-  // preview in Codex's own picker).
-  assert.deepEqual(items.map(item => item.type === 'event_msg' ? `event:${item.payload.type}` : item.payload.type), [
-    'message', 'event:user_message', 'event:item_completed', 'message', 'function_call', 'function_call_output', 'message',
+  // A Codex turn is not a run of messages: it is a `task_started` that names the
+  // turn, a `turn_context`, then one `item_completed` per message. Measured on
+  // codex-cli 0.173.0-alpha.4.1, a rollout carrying only `response_item`
+  // messages projects to ZERO items - the tool opens with the user's questions
+  // and none of the answers - so this sequence is the whole point of the shape.
+  assert.deepEqual(items.map(item => (item.type === 'event_msg' ? `event:${item.payload.type}` : item.type === 'turn_context' ? 'turn_context' : item.payload.type)), [
+    'event:task_started',
+    'turn_context',
+    'message',
+    'event:item_completed',
+    'message',
+    'event:item_completed',
+    'function_call',
+    'function_call_output',
+    'message',
+    'event:item_completed',
+    'event:task_complete',
   ])
+  // The assistant item's block is capital-T `Text` and carries a real phase;
+  // a user item uses lowercase `text`. Getting either wrong drops the item.
+  const completed = items.filter(item => item.payload.type === 'item_completed').map(item => item.payload.item)
+  assert.deepEqual(completed.map(item => item.type), ['UserMessage', 'AgentMessage', 'AgentMessage'])
+  assert.equal(completed[0].content[0].type, 'text')
+  assert.equal(completed[1].content[0].type, 'Text')
+  assert.deepEqual(completed.map(item => item.phase), [undefined, 'commentary', 'final_answer'])
+  // Every record of one turn agrees on one turn id, which is what joins them.
+  const started = items[0].payload
+  assert.equal(items[1].payload.turn_id, started.turn_id)
+  assert.equal(items[1].payload.root_turn_id, started.turn_id)
+  for (const item of items.filter(entry => entry.payload.turn_id)) {
+    assert.equal(item.payload.turn_id, started.turn_id)
+  }
   // the call and its output are joined by one call_id
   const call = items.find(item => item.payload.type === 'function_call')
   const output = items.find(item => item.payload.type === 'function_call_output')
@@ -107,6 +131,7 @@ test('codex: a rollout opens with session_meta and numbers every item', () => {
   assert.equal(output.payload.call_id, call.payload.call_id)
   assert.equal(call.payload.name, 'Bash')
 })
+
 
 test('codex: appending does not write a second session_meta', () => {
   const high = text => Math.max(...text.trim().split('\n').map(line => JSON.parse(line).ordinal))
@@ -207,7 +232,13 @@ test('native writers never invent a turn from a tool result', () => {
       continue
     }
     if (kind === 'codex') {
-      assert.equal(parsed[0].payload.type, 'function_call_output')
+      // A tool row on its own opens a turn (task_started + turn_context) but
+      // must still never turn into a user message: the only message-shaped
+      // record here is the function_call_output.
+      const types = parsed.map(line => (line.type === 'event_msg' ? `event:${line.payload.type}` : line.type === 'turn_context' ? 'turn_context' : line.payload.type))
+      assert.deepEqual(types.filter(type => type === 'message'), [], 'a tool result must not become a message')
+      assert.ok(types.includes('function_call_output'), 'the tool result is still written')
+      assert.equal(parsed.filter(line => line.payload?.item?.type === 'UserMessage').length, 0)
       continue
     }
     assert.equal(parsed[0].type, 'function_call_result')
@@ -297,4 +328,28 @@ test('codex: the header names a provider Codex accepts and marks provenance sepa
   // Provenance lives in fields the picker ignores.
   assert.equal(header.payload.originator, 'dsh-conversation-sync')
   assert.match(header.payload.cli_version, /^0\.0\.0-dsh-conversation-sync$/)
+})
+
+test('codex: the rollout header carries the UUID from the file name, not the DSH id', () => {
+  // Codex resolves a thread id from `rollout-<time>-<uuid>.jsonl` and looks the
+  // rollout up by it; a header naming the DSH session id ("session-...") makes
+  // the export readable but unindexable - `thread/resume` answers "no rollout
+  // found for thread id session-..." and the picker row is never backfilled.
+  const externalId = '01a44444-2222-7ccc-8ddd-eeeeffff0010'
+  const lines = renderSessionLines('codex', [{ seq: 1, time: 1795000000000, role: 'user', text: 'hi' }], {
+    sessionId: 'session-c6529565-69a0-4799-b5f5-4ecf47b6435f',
+    externalId,
+    withHeader: true,
+  }).split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(lines[0].payload.id, externalId)
+  assert.equal(lines[0].payload.session_id, externalId)
+  // The DSH provenance is still recorded, so an import can tell the file apart.
+  assert.equal(lines[0].dshSyncId, 'session-c6529565-69a0-4799-b5f5-4ecf47b6435f:meta')
+  // Without an external id (a file the user named themselves) the header keeps
+  // the session id rather than inventing a UUID nothing points at.
+  const [fallback] = renderSessionLines('codex', [{ seq: 1, time: 1795000000000, role: 'user', text: 'hi' }], {
+    sessionId: 'session-c6529565-69a0-4799-b5f5-4ecf47b6435f',
+    withHeader: true,
+  }).split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(fallback.payload.id, 'session-c6529565-69a0-4799-b5f5-4ecf47b6435f')
 })

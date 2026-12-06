@@ -193,6 +193,17 @@ jobs:
           node scripts/ci/scenario.mjs --scenario empty \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-empty" --port 5409 --fixtures "$PWD/test/fixtures"
+      # The Codex contract: Codex's picker reads its SQLite state, and its
+      # transcript only renders turns that open with task_started and messages
+      # that close with item_completed. Without `history_mode: paginated` every
+      # answer disappears, and a header id that differs from the file name makes
+      # the conversation unopenable. None of that is visible to a unit test, so
+      # the shape is asserted here on the real export path.
+      - name: Scenario "codex" (the rollout Codex actually opens and lists)
+        run: |
+          node scripts/ci/scenario.mjs --scenario codex \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-codex" --port 5414 --fixtures "$PWD/test/fixtures"
       - name: Scenario - re-importing does not duplicate messages
         run: |
           node scripts/ci/scenario.mjs --scenario reimport \

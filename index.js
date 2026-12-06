@@ -8,10 +8,24 @@ import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValid
 import { createTransportPool, mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
 import { renderSessionLines, maxOrdinal, canonicalUuid, codexProviderFromConfig } from './lib/native.js'
+
+/**
+ * The UUID Codex (and TRAE) read back out of a rollout file name.
+ *
+ * Both tools locate a session by `rollout-<time>-<uuid>.jsonl`; the id inside
+ * the file is only what the SQLite row is keyed by. An export whose header
+ * names a different id is readable but unindexable, so the writer takes the id
+ * from the path the user chose.
+ */
+function canonicalUuidFromPath(file) {
+  const match = String(file ?? '').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+  return match ? match[1] : undefined
+}
 import { buildEvents, toLiveInput } from './lib/events.js'
 import { discoverMachines } from './lib/sshconfig.js'
 import { createHostKeyGuard } from './lib/hostkey.js'
 import { scanMachine } from './lib/discovery.js'
+import { triggerCodexBackfill, shellExecFor } from './lib/codex-backfill.js'
 import { shortenTitle } from './lib/discovery.js'
 import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, readDshSessionCwd, dshSessionExists, countDshEvents, inspectDshLog } from './lib/dsh-sessions.js'
 import { compareSides, resolveDirection } from './lib/newer.js'
@@ -414,6 +428,10 @@ export async function apply(ctx, config = {}) {
         const created = await createSession(binding, state, session.records, session.title ?? binding.name)
         binding.dshSessionIds.push(created.id)
         state.dshSeqs[created.id] = created.lastSeq
+        state.outSeqs ??= {}
+        // A ZIP import can be re-exported like any other; without this the
+        // first export would write back everything the import just read.
+        state.outSeqs[created.id] = created.lastSeq
         state.importedIds.push(session.id)
         imported++
       }
@@ -435,10 +453,14 @@ export async function apply(ctx, config = {}) {
         const created = await createSession(binding, state, delta.records, undefined)
         binding.dshSessionIds.push(created.id)
         state.dshSeqs[created.id] = created.lastSeq
+        state.outSeqs ??= {}
+        state.outSeqs[created.id] = created.lastSeq
         await bindingsTable.put(binding.id, binding)
       } else {
         const id = binding.dshSessionIds[0]
         state.dshSeqs[id] = await appendSession(id, delta.records, state.dshSeqs[id] ?? 0)
+        state.outSeqs ??= {}
+        state.outSeqs[id] = Math.max(state.outSeqs[id] ?? 0, state.dshSeqs[id])
       }
       state.cursor = { offset: delta.cursor, pending: '' }
       return delta.records.length
@@ -461,10 +483,18 @@ export async function apply(ctx, config = {}) {
       const created = await createSession(binding, state, delta.records, carried)
       binding.dshSessionIds.push(created.id)
       state.dshSeqs[created.id] = created.lastSeq
+      // These events CAME from the external file, so the export cursor must
+      // start after them. On a "both" binding the export runs in this same
+      // sync: without this it re-appended every freshly imported record and a
+      // 6-record import produced 14 duplicate ordinals in the rollout.
+      state.outSeqs ??= {}
+      state.outSeqs[created.id] = created.lastSeq
       await bindingsTable.put(binding.id, binding)
     } else if (delta.records.length) {
       const sessionId = binding.dshSessionIds[0]
       state.dshSeqs[sessionId] = await appendSession(sessionId, delta.records, state.dshSeqs[sessionId] ?? 0)
+      state.outSeqs ??= {}
+      state.outSeqs[sessionId] = Math.max(state.outSeqs[sessionId] ?? 0, state.dshSeqs[sessionId])
     }
     state.cursor = delta.cursor
     const stat = await transport.stat(binding.externalPath)
@@ -521,6 +551,15 @@ export async function apply(ctx, config = {}) {
       // Claude Code lines carry `cwd` and Codex writes it into the rollout
       // header; without it the tool cannot reopen what we wrote.
       const cwd = await readDshSessionCwd({ persistence, sessions: sessionStore, sessionId }) ?? SYNC_WORKSPACE_DIR
+      // The export cursor is only meaningful while the file it counts into is
+      // still there. A deleted or emptied rollout (the user removed it, a tool
+      // rewrote it, a previous sync failed after truncating) used to leave the
+      // cursor at the end, so every later sync reported success while writing
+      // nothing and the conversation silently never came back.
+      if (!hadContent) {
+        state.outSeqs ??= {}
+        state.outSeqs[sessionId] = 0
+      }
       const fromSeq = state.outSeqs?.[sessionId] ?? 0
       // Native export: each tool must receive ITS OWN line shape. A Claude Code
       // file needs parentUuid chains and tool_use/tool_result blocks, a Codex
@@ -534,6 +573,11 @@ export async function apply(ctx, config = {}) {
         sessionId,
         title,
         cwd,
+        // Codex keys a thread by the UUID in the rollout FILE NAME, so the
+        // header must carry that same id or the row is never backfilled and
+        // `thread/resume` answers "no rollout found". Derived here rather than
+        // stored so an existing binding picks the fix up on its next sync.
+        externalId: canonicalUuidFromPath(binding.externalPath),
         // Codex/TRAE rollouts open with one session_meta row; a second export
         // into the same file must not add another one.
         withHeader: !hadContent && !content,
@@ -560,6 +604,21 @@ export async function apply(ctx, config = {}) {
     if (!statBefore) await transport.mkdir(dirOf(machine, binding.externalPath))
     const next = previous + content
     await transport.write(binding.externalPath, next)
+    // Codex does not list rollout files: its picker queries `state_5.sqlite`
+    // and only a `threads` row makes a conversation visible there. A rollout
+    // dropped into `sessions/` therefore stays invisible until the tool scans,
+    // and the scan is the only writer that derives the row's title, preview and
+    // history mode from the file itself. Without this, an export "succeeds" and
+    // the user sees nothing in the tool — the exact complaint this fixes.
+    if (binding.kind === 'codex') {
+      const posix = machine?.kind === 'ssh'
+      await triggerCodexBackfill({
+        exec: shellExecFor(transport, { posix }),
+        rolloutPath: binding.externalPath,
+        posix,
+        logger,
+      })
+    }
     // Kimi lists a session from `state.json`, not from the wire log: without it
     // the directory exists but the CLI shows nothing. Written only when absent
     // so a re-sync never overwrites the title the user set in the tool.
