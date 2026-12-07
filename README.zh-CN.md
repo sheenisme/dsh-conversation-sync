@@ -90,7 +90,7 @@ rollout 目录，所以插件在写完之后会让 Codex 重新扫描一次。�
 npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
-264 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十四个
+268 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进五个真实 DSH 版本，并通过十五个
 场景驱动真实的 RPC 接口。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。
 

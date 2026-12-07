@@ -25,8 +25,9 @@
  *   bindings  manual by default, the checkbox gates syncing, newer side wins
  */
 import fs from 'node:fs/promises'
+import net from 'node:net'
 import path from 'node:path'
-import { assert, parseCommonArgs, withHarness } from './harness.mjs'
+import { assert, parseCommonArgs, sleep, withHarness } from './harness.mjs'
 
 const log = (...parts) => console.log('[scenario]', ...parts)
 
@@ -59,6 +60,13 @@ async function importFile(rpc, args, { kind, file }, extra = {}) {
     ?? rows.find(item => (item.count ?? 0) > 0)
   assert(row, `${kind} produced no readable DSH session: ${JSON.stringify(rows.slice(0, 2))}`)
   return { row, binding: paired.binding, imported }
+}
+
+/** Run a call and report how long it took, which is the whole point of `panel`. */
+async function timed(body) {
+  const started = Date.now()
+  const value = await body()
+  return { value, ms: Date.now() - started }
 }
 
 const scenarios = {
@@ -882,6 +890,131 @@ const scenarios = {
 
     log(`codex ok: ${lines.length} row(s), ${turns.length} turn(s), ${items.length} item(s), ordinals unique`)
     return { rows: lines.length, turns: turns.length, items: items.length, historyMode: meta.payload.history_mode }
+  },
+
+  /**
+   * The panel must never wait for the slowest machine.
+   *
+   * A user reported the panel sitting on "loading sessions… (the plugin host is
+   * still starting)" indefinitely. The host was ready in 12 milliseconds; what
+   * took 119 SECONDS was the `sessions` route, which awaited a full scan of
+   * every machine, and it sat inside the panel's `Promise.all`, so nothing at
+   * all painted — not even the version number, which arrives instantly.
+   *
+   * One machine was the reason: a jump host where a single round trip measured
+   * 2.5 seconds and which holds 81 rollouts. This scenario pins the contract
+   * that made that harmless: a `wait:false` call returns the cached snapshot at
+   * once, says honestly that a scan is running, and names the machines it has
+   * not heard from yet. A separate fake machine with an unusable address stands
+   * in for the slow host — it must not delay the answer either.
+   */
+  async panel(args, rpc) {
+    // The bug this pins: the panel sat on "loading sessions… (the plugin host is
+    // still starting)" forever. The host was ready in 12 milliseconds. What took
+    // 119 SECONDS was the `sessions` route, which awaited a full scan of every
+    // machine, and it sat inside the panel's `Promise.all` — so nothing painted
+    // at all, not even the version number, which arrives instantly.
+    //
+    // The scan is made genuinely slow here the way it was slow in the field: a
+    // host whose SSH connection never completes. In the field that was a jump
+    // host 700 ms away holding 81 rollouts; a server that accepts the TCP
+    // connection and then says nothing reproduces the same stall portably, and
+    // it fails fast enough for CI (one ConnectTimeout, not a hang). Volume alone
+    // does NOT work: 1500 local rollouts scan in 70 ms, which is why this uses a
+    // real stalled connection instead of many files.
+    // Every accepted socket must be tracked: `server.close()` waits for open
+    // connections, and this server's whole purpose is to hold one open forever.
+    // Without this the scenario passes and then never exits.
+    const sockets = new Set()
+    const silent = net.createServer(socket => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+      socket.on('error', () => {})
+    })
+    await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve))
+    try {
+      // A key must exist, or the transport refuses before it ever dials (and a
+      // refusal is instant, which would hide the very stall this proves). The
+      // content never matters: the connection dies at the banner exchange.
+      const keyFile = path.join(args.home, '.ssh', 'ci-slow.key')
+      await fs.mkdir(path.dirname(keyFile), { recursive: true })
+      await fs.writeFile(keyFile, 'not a real key\n', { mode: 0o600 })
+      const sshConfig = path.join(args.home, '.ssh', 'config')
+      await fs.writeFile(sshConfig, [
+        'Host ci-slow',
+        '  HostName 127.0.0.1',
+        `  Port ${silent.address().port}`,
+        '  User nobody',
+        `  IdentityFile ${keyFile}`,
+        '  IdentitiesOnly yes',
+        '  ConnectTimeout 6',
+        '',
+      ].join('\n'))
+      // `refresh`, not `force`: this route re-reads the SSH config on demand, and
+      // the harness runs with HOME pointed at its own directory.
+      const discovered = await rpc({ action: 'machines', refresh: true })
+      assert((discovered.machines ?? []).some(machine => machine.id === 'ssh:ci-slow'),
+        `the harness did not pick up the stalled host: ${JSON.stringify((discovered.machines ?? []).map(m => m.id))}`)
+
+      // The first call of a cold process: no cache at all. It must still answer
+      // immediately, because that is the call the panel makes while painting.
+      const first = await timed(() => rpc({ action: 'sessions', wait: false }))
+      assert(first.ms < 5000, `the panel's first sessions call blocked for ${first.ms} ms`)
+      assert(first.value.dsh, 'the DSH side is missing from a partial snapshot')
+      assert(Array.isArray(first.value.pending),
+        `the snapshot must name the machines it is still waiting for: ${JSON.stringify(first.value.pending)}`)
+      // Honesty is the contract: while a scan runs the snapshot says so and names
+      // what it has not heard from; once it is done it claims nothing is pending.
+      if (first.value.scanning) {
+        assert(first.value.pending.length > 0,
+          `a scanning snapshot named no pending machine: ${JSON.stringify(first.value)}`)
+      } else {
+        assert(first.value.pending.length === 0,
+          `a finished snapshot still lists pending machines: ${JSON.stringify(first.value.pending)}`)
+      }
+
+      // Every other route the panel needs paints on its own, so a slow scan can
+      // never hide them: this is what turns the loading text into a usable window.
+      for (const action of ['status', 'machines', 'bindings', 'preferences']) {
+        const call = await timed(() => rpc({ action }))
+        assert(call.ms < 5000, `${action} blocked for ${call.ms} ms`)
+      }
+
+      // A forced refresh starts the scan and returns: a refresh button must not
+      // freeze the window until the slowest machine answers.
+      const refresh = await timed(() => rpc({ action: 'sessions', force: true, wait: false }))
+      assert(refresh.ms < 5000, `a forced refresh blocked for ${refresh.ms} ms`)
+      const during = await timed(() => rpc({ action: 'sessions', wait: false }))
+      assert(during.ms < 5000, `polling during a scan blocked for ${during.ms} ms`)
+      assert(during.value.scanning === true,
+        `a scan in flight must be reported as scanning: ${JSON.stringify({ scanning: during.value.scanning })}`)
+      assert(during.value.pending.includes('ssh:ci-slow'),
+        `the machine being dialled is missing from pending: ${JSON.stringify(during.value.pending)}`)
+
+      // Waiting is still available for callers that need a finished scan, and the
+      // wait must terminate on its own: a stalled host gives up at its timeout.
+      const settledCall = await timed(() => rpc({ action: 'sessions', force: true }))
+      const settled = settledCall.value
+      // The stall has to be real, or this test could never have caught the bug.
+      // A green run on a machine where the answer was always going to be fast is
+      // worse than a red one, so the cost is asserted, not assumed.
+      assert(settledCall.ms > 1000,
+        `the stalled host cost only ${settledCall.ms} ms: the scan was not slow enough to prove anything`)
+      assert(first.ms * 5 < settledCall.ms,
+        `the cold answer (${first.ms} ms) was not meaningfully faster than the scan it must not wait for (${settledCall.ms} ms)`)
+      assert(settled.scanning === false,
+        `a finished scan still reports scanning: ${JSON.stringify({ scanning: settled.scanning })}`)
+      assert(Array.isArray(settled.pending) && settled.pending.length === 0,
+        `a finished scan still lists pending machines: ${JSON.stringify(settled.pending)}`)
+      assert(Array.isArray(settled.external?.local),
+        `the finished scan lost its per-machine results: ${JSON.stringify(Object.keys(settled.external ?? {}))}`)
+
+      log(`panel ok: cold ${first.ms} ms, refresh ${refresh.ms} ms, during ${during.ms} ms, stalled scan ${settledCall.ms} ms`)
+      return { coldMs: first.ms, refreshMs: refresh.ms, duringMs: during.ms, scanMs: settledCall.ms }
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise(resolve => silent.close(resolve))
+    }
   },
 
   async reimport(args, rpc) {

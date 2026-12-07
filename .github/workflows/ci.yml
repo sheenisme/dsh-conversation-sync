@@ -204,6 +204,11 @@ jobs:
           node scripts/ci/scenario.mjs --scenario codex \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-codex" --port 5414 --fixtures "$PWD/test/fixtures"
+      - name: Scenario - the panel never waits for a slow machine
+        run: |
+          node scripts/ci/scenario.mjs --scenario panel \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-panel" --port 5415
       - name: Scenario - re-importing does not duplicate messages
         run: |
           node scripts/ci/scenario.mjs --scenario reimport \

@@ -107,8 +107,8 @@ completely or not at all:
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-264 unit tests cover the pure modules; CI additionally installs the packed plugin
-into five real DSH releases and drives the actual RPC surface through fourteen
+268 unit tests cover the pure modules; CI additionally installs the packed plugin
+into five real DSH releases and drives the actual RPC surface through fifteen
 scenarios. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing) for what each CI job
 proves and how to run the harness locally.
 
