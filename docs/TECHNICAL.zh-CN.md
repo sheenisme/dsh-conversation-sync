@@ -214,7 +214,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 268 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 277 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -242,7 +242,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | `install-dsh.mjs` | 安装一个 DSH 版本，使其能在纯 Node 下真正运行——它从 registry 读取 `@deepseek-ai/dsh-app-boot` 的 peer 范围，因为 npm 不会安装传递依赖的 peer |
 | `harness.mjs` | 共享的 profile 引导、健康行等待、激活检查与 auth-cookie 握手 |
 | `boot-check.mjs` | 「这个 DSH 版本是否支持插件」：安装、启动、导入、回读 |
-| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
+| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`scan`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
 
 `.github/workflows/ci.yml` 运行三个 job：
 
@@ -381,6 +381,40 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 - 每次 `load()` 取一个世代号。一次慢轮询如果用户在按下按钮之后才返回，就会把它那份更旧的
   快照写到更新的快照之上——面板可能刚被用户勾选就显示成未勾选。现在过期响应会被丢弃，
   而不是被应用。
+
+## 机器要被扫描，是因为用户勾了它，不是因为它被配置过
+
+`~/.ssh/config` 是一份「用户这辈子配置过的所有机器」的清单。这台机器上有十四台：跳板机、
+构建服务器、一个早就不存在的容器、别人的工作站。默认全扫一次错在三个地方——冷启动要
+110 秒；三台连不上的机器让连接超时永远在跑；面板里塞满了用户从没关心过的机器上的会话。
+
+所以开关是按机器来的，默认是**关**：
+
+- `preferences.scanMachines` 是「机器 id → `true`」的映射。不在映射里就是关——正是这一点让
+  默认值是安全的。本地机器根本不进这个映射：它永远被扫描，因为它是每个绑定的 DSH 那一侧，
+  而且只要几毫秒。
+- `setPreferences` 对这个映射是**合并**而不是替换。面板一次只发一个开关
+  （`{ scanMachines: { 'ssh:host': true } }`），替换会把其它每一台机器悄悄关掉——这种 bug
+  要等用户发现自己没碰过的机器不再被扫描时才会暴露。
+- 拨动开关会立刻清缓存并起一次扫描，而不是等 30 秒的定时器。取消勾选还会**丢掉**那台机器
+  已缓存的行，所以刚被关掉的机器不会一直显示它的会话直到下次重启。
+- 关掉的机器显示「这台机器没有开启扫描……」，而不是一个空列表。空列表是对机器的断言，
+  这句话是对设置的断言，两者不能长得一样。
+
+`scan` 这个 CI 场景把上面每一条都钉住了，而且用一个会把每次调用追加进日志的假 `ssh` 来证明
+「根本没拨过」：冷扫描之后日志是空的，勾了两台里的一台之后日志里只有那一台。用时间断言
+是分不清「没扫描」和「扫了但很快」的。
+
+## 面板在应用启动时就加载，而不是等被打开
+
+以前，打开页面是整条链路上第一次向宿主索取会话列表的动作。两个后果：点击之后的第一帧永远
+是转圈，因为缓存按构造就是空的；而从没打开过页面的用户根本没触发过扫描，所以数据永远停在
+上次访问时的样子。
+
+现在 `apply()` 在客户端挂上时就预热缓存——`status`、带 `wait: false` 的 `sessions`、以及
+`machines`——并在三秒后重试一次，覆盖「客户端已挂上、宿主还没打开存储」这个窗口。
+`wait: false` 是这一切免费的原因：有该扫的就起一次扫描，然后立刻返回缓存里已有的东西，
+所以预热永远不会因为某台慢机器而卡住界面。
 
 ## 面板不能等最慢的那台机器
 

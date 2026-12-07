@@ -97,9 +97,20 @@ codex-cli 0.173/0.174 上实测：
 | `payload.id`、`payload.session_id` | **文件名**里的那个 UUID | `thread/resume` 报 `no rollout found for thread id …`：Codex 按文件名定位 rollout，不看头部 |
 | `payload.history_mode` | `"paginated"` | `"legacy"`（也是建表默认值）或该键缺失会**丢掉每一条助手消息**；写成无效值会整个轮次消失 |
 | `payload.model_provider` | `"openai"` | 选择器默认不列的 provider 会被跳过，哪怕已在 `[model_providers]` 里声明 |
+| `payload.cli_version` | `"0.150.0-alpha.9"` | 低于扩展的 `threadTimeline` 门槛（或写成 `0.0.0` 哨兵值）会让 `canonicalVoiceHistory` 变成 false，会话打开后**完全没有历史** |
 
-`source: "cli"` 以及 `originator`/`cli_version` 只是出处标记。选择器显示的标题来自第一句
-用户发言，而不是我们的 `dshTitle`。
+`source: "cli"` 以及 `originator` 只是出处标记。`cli_version` **不是**：扩展会拿它去比对一张
+按功能分列的最低版本表（26.1201 这个构建里 `threadTimeline` 是 `"0.150.0-alpha.9"`），通过之后
+才肯读 paginated 的 rollout。所以一个写自己版本号的导出器——那个很自然的
+`0.0.0-dsh-conversation-sync`——产出的是「列表里有、点开是空的」会话。写入器因此只声明它
+**真正写出**的那些功能所需的最低版本，而不是它能叫出的最新版本：声明得更高会打开后续功能
+（轮次血缘、工具输出保留、附件），而那些记录我们并没有写，且这种失败是静默的。选择器显示的
+标题来自第一句用户发言，而不是我们的 `dshTitle`。
+
+**列表只取一次。** 选择器在窗口加载时以及少数几个显式动作里才会请求会话列表；它没有定时器，
+`chatgpt.openSidebar` 也只是聚焦那个视图。所以 VSCode 运行期间导出的会话，要等窗口重载之后
+才会出现。这是扩展的行为，不是导出器能推动的——插件会触发 Codex 的回填，让那一行先就位，
+重载窗口则是用户那一步。
 
 **每个轮次、每条消息都要有对应的事件。** 只有一条 `response_item` 消息是产生不出条目的 ——
 对话面板是按 `event_msg` 事件渲染的。写入器对每个轮次依次写：

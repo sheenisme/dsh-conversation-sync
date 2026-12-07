@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { planJumpChain, LocalTransport, SshTransport, transportForMachine, keyRefFor, isValidKeyRef } from '../lib/transports.js'
+import { planJumpChain, LocalTransport, SshTransport, transportForMachine, keyRefFor, isValidKeyRef, resolveExportCwd } from '../lib/transports.js'
 
 const hop = (name, port = 22) => ({ host: name, port, username: name, privateKeyPath: `/keys/${name}` })
 
@@ -365,4 +365,59 @@ test('transportForMachine(): an out-of-grammar keyRef cannot crash the machine',
   } finally {
     await fs.rm(empty, { recursive: true, force: true })
   }
+})
+
+test('resolveExportCwd(): a path that exists on the target is kept as written', async () => {
+  const asked = []
+  const transport = {
+    async stat(file) { asked.push(file); return { size: 1, mtimeMs: 1 } },
+    async home() { throw new Error('home must not be consulted when the path exists') },
+  }
+  assert.equal(await resolveExportCwd(transport, '/home/dev/project'), '/home/dev/project')
+  assert.deepEqual(asked, ['/home/dev/project'])
+})
+
+test('resolveExportCwd(): a path from another machine is replaced by the target home', async () => {
+  // A DSH session exported from this Mac to a Linux server carried
+  // `/private/tmp/...`; Codex cannot resolve a workspace that is not there, so
+  // the conversation opens against a missing folder.
+  const transport = {
+    async stat() { return undefined },
+    async home() { return '/home/sheensong' },
+  }
+  assert.equal(await resolveExportCwd(transport, '/private/tmp/cs-acc-home/ws'), '/home/sheensong')
+})
+
+test('resolveExportCwd(): an unreadable path falls back to home, not to the dead path', async () => {
+  const transport = {
+    async stat() { throw new Error('Permission denied') },
+    async home() { return '/root' },
+  }
+  assert.equal(await resolveExportCwd(transport, '/Users/sheensong/ws'), '/root')
+})
+
+test('resolveExportCwd(): an unreadable home keeps the preferred path instead of inventing one', async () => {
+  const transport = {
+    async stat() { return undefined },
+    async home() { throw new Error('ssh down') },
+  }
+  assert.equal(await resolveExportCwd(transport, '/Users/sheensong/ws'), '/Users/sheensong/ws')
+})
+
+test('resolveExportCwd(): no preferred path stays empty rather than becoming home', async () => {
+  const transport = {
+    async stat() { throw new Error('must not be called') },
+    async home() { throw new Error('must not be called') },
+  }
+  assert.equal(await resolveExportCwd(transport, undefined), undefined)
+})
+
+test('resolveExportCwd(): a real local directory survives, a missing one becomes the home', async () => {
+  // Exercise the real LocalTransport, not a stub: this is the path a local
+  // export takes, and it must not touch the network or rewrite a good cwd.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-cwd-'))
+  const transport = new LocalTransport()
+  assert.equal(await resolveExportCwd(transport, dir), dir)
+  const missing = path.join(dir, 'gone')
+  assert.equal(await resolveExportCwd(transport, missing), os.homedir())
 })

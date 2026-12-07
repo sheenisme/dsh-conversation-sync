@@ -281,3 +281,29 @@ test('client: a bound row shows the binding id, and its counterpart is highlight
   assert.match(source, /forceOpen/)
   assert.match(source, /'linked'/)
 })
+
+test('client: the panel warms the host caches at app start, not on first open', async () => {
+  // Opening the page used to be the only thing that ever asked the host for a
+  // session list, so the first paint after a click was always a spinner — and a
+  // user who never opened the page never triggered a scan at all.
+  const { source } = await loadClient()
+  assert.match(source, /'conversation-sync\/warm'/, 'apply() must warm the caches')
+  const warm = source.slice(source.indexOf("'conversation-sync/warm'") - 900)
+  assert.match(warm, /rpc\('sessions', \{ wait: false \}\)/, 'warming must not block on a scan')
+  assert.match(warm, /rpc\('status'\)/)
+  assert.match(warm, /rpc\('machines'\)/)
+})
+
+test('client: each SSH machine has its own scan switch, off by default', async () => {
+  // ~/.ssh/config lists every host ever configured. Scanning them all by default
+  // cost 110 seconds on a real machine and filled the panel with conversations
+  // from hosts nobody asked about.
+  const { source } = await loadClient()
+  assert.match(source, /panel\.scanMachine/, 'the switch needs a label')
+  assert.match(source, /scanMachines\?\.\[machine\.id\] === true/, 'the switch reads the per-machine map')
+  assert.match(source, /setMachineScan/, 'flicking it must go through its own call')
+  assert.match(source, /scanMachines: \{ \[machineId\]: on \}/, 'one key per request, so a merge cannot clobber others')
+  // An off machine says so, instead of looking like an empty one.
+  assert.match(source, /scanOff/)
+  assert.match(source, /panel\.machineOff/)
+})

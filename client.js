@@ -545,9 +545,13 @@ window.__ModuleLoader__.load({
             // seconds while one jump host was still working, and the panel
             // showed the whole list as empty.
             pending: (cache.pending ?? []).includes(machine.id),
+            // An SSH host is not scanned until the user ticks its switch, so an
+            // empty group here is a CHOICE, not a failure. Saying "nothing here"
+            // for it would be the same lie the pending state exists to avoid.
+            scanOff: machine.kind === 'ssh' && prefs.scanMachines?.[machine.id] !== true,
           }
         })
-      }, [machines, cache.external, cache.errors, cache.pending, showAutomated, showArchived, showCompacted])
+      }, [machines, cache.external, cache.errors, cache.pending, showAutomated, showArchived, showCompacted, prefs.scanMachines])
 
       const setPreference = async patch => {
         try {
@@ -556,6 +560,19 @@ window.__ModuleLoader__.load({
           // The placement of the entries is a client decision, so the change has
           // to be applied here; the host only remembers it.
           applyPlacement?.(next.preferences)
+        } catch (e) { setError(e.message) }
+      }
+
+      // Flicking one machine's switch. Sent as a single-key map so the host
+      // merges it and leaves every other machine alone.
+      const setMachineScan = async (machineId, on) => {
+        try {
+          const next = await rpc('setPreferences', { scanMachines: { [machineId]: on } })
+          setPrefs(next.preferences ?? prefs)
+          // A host that was just switched on has no cached rows, so it shows as
+          // pending until the scan reports — which is exactly what the pending
+          // rendering is for. Re-reading now picks up the new `pending` list.
+          await load(true)
         } catch (e) { setError(e.message) }
       }
 
@@ -778,7 +795,7 @@ window.__ModuleLoader__.load({
       const renderRight = () => {
         if (loading) return jsx('div', { className: 'cs-empty', children: t('panel.loading') })
         if (!rightTree.length) return jsx('div', { className: 'cs-empty', children: t('panel.noExternal') })
-        return rightTree.map(({ machine, total, stubs, hidden, errors, kinds, pending }) => {
+        return rightTree.map(({ machine, total, stubs, hidden, errors, kinds, pending, scanOff }) => {
           const machineKey = `m:${machine.id}`
           const machineOpen = openGroups[machineKey] !== false || forceOpen.has(machineKey)
           const isSsh = machine.kind === 'ssh'
@@ -794,7 +811,11 @@ window.__ModuleLoader__.load({
                     errors.length ? jsx('div', { className: 'cs-warn', style: { padding: '4px 6px 4px 20px' }, children: errors.join(' · ') }) : null,
                     // The machine has not reported yet. An empty group with no
                     // explanation reads as "you have no conversations here".
-                    pending && !total && !stubs ? jsx('div', {
+                    scanOff && !total ? jsx('div', {
+                      className: 'cs-itemMeta',
+                      style: { padding: '2px 6px 2px 20px' },
+                      children: t('panel.machineOff'),
+                    }) : pending && !total && !stubs ? jsx('div', {
                       className: 'cs-itemMeta',
                       style: { padding: '2px 6px 2px 20px' },
                       children: t('panel.machinePending'),
@@ -815,6 +836,23 @@ window.__ModuleLoader__.load({
                       className: 'cs-bar',
                       style: { padding: '2px 6px 4px 20px' },
                       children: [
+                        // The per-machine switch. SSH hosts are OFF until the
+                        // user ticks them: ~/.ssh/config lists every host ever
+                        // configured, and scanning all of them by default cost
+                        // over a minute and filled the panel with conversations
+                        // from machines nobody asked about.
+                        jsx('label', {
+                          className: 'cs-check',
+                          title: t('panel.scanMachineHint'),
+                          children: [
+                            jsx('input', {
+                              type: 'checkbox',
+                              checked: prefs.scanMachines?.[machine.id] === true,
+                              onChange: e => void setMachineScan(machine.id, e.target.checked),
+                            }),
+                            jsx('span', { children: t('panel.scanMachine') }),
+                          ],
+                        }),
                         jsx('span', { className: 'cs-itemMeta', style: { flex: '1 1 auto' }, title: keys[machine.id] ?? '', children: `${t('panel.key')}: ${keys[machine.id] ? keys[machine.id] : t('panel.keyMissing')}` }),
                         jsx('button', {
                           className: 'cs-btn quiet',
@@ -1286,6 +1324,9 @@ window.__ModuleLoader__.load({
       'panel.newerUnknown': 'unknown',
       'panel.loading': 'Loading sessions… (the plugin host is still starting)',
       'panel.machinePending': 'Looking for sessions on this machine…',
+      'panel.scanMachine': 'Scan',
+      'panel.machineOff': 'Scanning is off for this machine — tick Scan to look for its conversations.',
+      'panel.scanMachineHint': 'Off by default. Tick it to look for conversations on this host — every host in ~/.ssh/config is listed here, and scanning them all is slow.',
       'panel.placement': 'Show this page in:',
       'panel.sidebarEntry': 'left sidebar',
       'panel.settingsEntry': 'Settings',
@@ -1392,6 +1433,9 @@ window.__ModuleLoader__.load({
       'panel.newerUnknown': '未知',
       'panel.loading': '正在加载会话……（插件宿主还在启动）',
       'panel.machinePending': '正在查找这台机器上的会话……',
+      'panel.scanMachine': '扫描',
+      'panel.machineOff': '这台机器没有开启扫描 —— 勾选“扫描”才会查找它的会话。',
+      'panel.scanMachineHint': '默认不扫描。勾选后才会在这台机器上查找会话 —— ~/.ssh/config 里的每一台机器都会列在这里，全部扫描会很慢。',
       'panel.placement': '入口位置：',
       'panel.sidebarEntry': '左侧边栏',
       'panel.settingsEntry': '设置页',
@@ -1543,6 +1587,27 @@ window.__ModuleLoader__.load({
 
       // Page calls this after a toggle, so the change is visible at once.
       applyPlacement = applyNow
+
+      // Warm the host's caches the moment the app starts, instead of waiting
+      // for someone to open this page. Opening the page used to be the first
+      // thing that ever asked the host for a session list, so the first paint
+      // after a click was always a spinner — and a user who never opened the
+      // page never triggered a scan at all. `wait: false` keeps this free: it
+      // starts a scan if one is due and returns the cache immediately.
+      ctx.effect(() => {
+        let live = true
+        const warm = () => {
+          if (!live) return
+          void rpc('status').catch(() => {})
+          void rpc('sessions', { wait: false }).catch(() => {})
+          void rpc('machines').catch(() => {})
+        }
+        warm()
+        // The host boots its storage a moment after the client attaches; one
+        // retry covers that gap without turning into a poll.
+        const retry = setTimeout(warm, 3000)
+        return () => { live = false; clearTimeout(retry) }
+      }, 'conversation-sync/warm')
 
       ctx.effect(() => {
         // Read the stored preferences before registering anything: registering
