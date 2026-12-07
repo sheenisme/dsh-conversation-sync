@@ -40,9 +40,13 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
    **Plugins → Conversation sync** — both entries can be switched off
    independently on the page itself.
 2. The right side lists the local machine plus every host from `~/.ssh/config`,
-   jump hosts included. For an SSH machine, set the **private-key path** once;
-   it is stored as a DSH credential, never as plugin config. Point it at the
-   matching `.pub` file to authenticate through `ssh-agent`.
+   jump hosts included. **An SSH host is not scanned until you tick its
+   `Scan` switch** — a config lists every host ever set up, and scanning them
+   all is slow and shows conversations from machines you never asked about. The
+   local machine is always scanned. For an SSH machine, also set the
+   **private-key path** once; it is stored as a DSH credential, never as plugin
+   config. Point it at the matching `.pub` file to authenticate through
+   `ssh-agent`.
 3. Select a session on **each** side — the left one is what gets written, the
    right one is the source or destination — then choose how they behave.
 4. Every import lands in one `会话同步` workspace. A remote session's title is
@@ -107,8 +111,8 @@ completely or not at all:
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-268 unit tests cover the pure modules; CI additionally installs the packed plugin
-into five real DSH releases and drives the actual RPC surface through fifteen
+277 unit tests cover the pure modules; CI additionally installs the packed plugin
+into five real DSH releases and drives the actual RPC surface through sixteen
 scenarios. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing) for what each CI job
 proves and how to run the harness locally.
 

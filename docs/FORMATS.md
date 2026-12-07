@@ -133,9 +133,25 @@ decoration; three of its fields change behaviour, measured against codex-cli
 | `payload.id`, `payload.session_id` | the UUID from the **file name** | `thread/resume` answers `no rollout found for thread id …`: Codex locates a rollout by its filename, not by the header |
 | `payload.history_mode` | `"paginated"` | `"legacy"` (also the column default) or an absent key drops **every assistant message**; a bogus value drops the whole turn |
 | `payload.model_provider` | `"openai"` | a provider the picker does not list by default is skipped, even one declared under `[model_providers]` |
+| `payload.cli_version` | `"0.150.0-alpha.9"` | a version below the extension's `threadTimeline` gate (or the `0.0.0` sentinel) makes `canonicalVoiceHistory` false, and the thread opens with **no history at all** |
 
-`source: "cli"` and `originator`/`cli_version` are provenance only. The title the
-picker shows comes from the first user message, not from `dshTitle`.
+`source: "cli"` and `originator` are provenance only. `cli_version` is **not**:
+the extension compares it against a per-feature version table
+(`threadTimeline: "0.150.0-alpha.9"` in the 26.1201 build) before it will read a
+paginated rollout, so an exporter that writes its own version string — the
+obvious `0.0.0-dsh-conversation-sync` — produces a conversation that lists but
+opens empty. The writer therefore claims the lowest version whose features it
+actually emits, not the newest one it can name: claiming a higher version turns
+on later features (turn lineage, tool-output retention, attachments) whose
+records are not written, and that failure is silent. The title the picker shows
+comes from the first user message, not from `dshTitle`.
+
+**The list is fetched once.** The picker asks for conversations when the window
+loads and on a few explicit actions; there is no timer, and `chatgpt.openSidebar`
+only focuses the view. A conversation exported while VSCode is running therefore
+does not appear until the window reloads. That is the extension's behaviour, not
+something an exporter can push around — the plugin triggers Codex's backfill so
+the row is ready, and the reload is the user's step.
 
 **Each turn and each message needs its event.** A `response_item` message alone
 produces no item — the transcript renders from `event_msg` events. The writer

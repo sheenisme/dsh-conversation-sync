@@ -327,7 +327,34 @@ test('codex: the header names a provider Codex accepts and marks provenance sepa
   assert.equal(header.payload.model_provider, 'openai')
   // Provenance lives in fields the picker ignores.
   assert.equal(header.payload.originator, 'dsh-conversation-sync')
-  assert.match(header.payload.cli_version, /^0\.0\.0-dsh-conversation-sync$/)
+  // `cli_version` is NOT provenance: the VSCode extension gates its own reading
+  // of the thread on it. `Pi()` requires `historyMode === "paginated"` and
+  // `semver(cliVersion) >= "0.150.0-alpha.9"`; below that it sets
+  // `canonicalVoiceHistory = false` and every turn/item path returns early, so
+  // the conversation opens empty. A `0.0.0-...` value reads as 0.0.0 and fails.
+  assert.equal(header.payload.cli_version, '0.150.0-alpha.9')
+  assert.equal(header.payload.history_mode, 'paginated')
+})
+
+test('codex: cli_version clears the extension gate, and does not overclaim', () => {
+  // Guard both directions. Too low and the extension refuses to read the
+  // paginated history we just wrote; too high and it expects records we do not
+  // emit (turn lineage, tool-output retention, attachments), which is worse
+  // because the failure is silent. The floor is the oldest version whose format
+  // this writer actually produces.
+  const [header] = renderSessionLines('codex', [{ seq: 1, time: 1795000000000, role: 'user', text: 'hi' }], {
+    sessionId: '019f0000-8888-7aaa-8bbb-000000000002',
+    withHeader: true,
+  }).split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const version = header.payload.cli_version
+  assert.match(version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/)
+  const [major, minor, patch] = version.split('-')[0].split('.').map(Number)
+  const floor = '0.150.0-alpha.9'.split('-')[0].split('.').map(Number)
+  assert.ok(
+    major > floor[0] || (major === floor[0] && (minor > floor[1] || (minor === floor[1] && patch >= floor[2]))),
+    `cli_version ${version} must not be below 0.150.0`,
+  )
+  assert.ok(major <= 0, `cli_version ${version} must not claim a Codex release newer than the format we write`)
 })
 
 test('codex: the rollout header carries the UUID from the file name, not the DSH id', () => {

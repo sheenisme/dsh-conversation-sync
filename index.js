@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
 import Schema from '@deepseek-ai/schemastery'
-import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValidKeyRef } from './lib/transports.js'
+import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValidKeyRef, resolveExportCwd } from './lib/transports.js'
 import { createTransportPool, mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
 import { renderSessionLines, maxOrdinal, canonicalUuid, codexProviderFromConfig } from './lib/native.js'
@@ -149,7 +149,13 @@ function safeId(value) {
 // storage table: the domain schema is versioned, and adding a table would make
 // every existing install run a migration for two booleans.
 const PREFERENCES_FILE = path.join(ROOT, 'preferences.json')
-const DEFAULT_PREFERENCES = { sidebarEntry: true, settingsEntry: true }
+// `scanMachines` holds the per-machine switch. An SSH host is NOT scanned
+// until the user ticks it: a real ~/.ssh/config here lists fourteen hosts,
+// three of which are unreachable and one of which needs over a minute, so
+// scanning all of them by default cost 110 seconds and filled the panel with
+// other people's machines. The local machine is always scanned — it is where
+// the DSH side lives and its scan costs milliseconds.
+const DEFAULT_PREFERENCES = { sidebarEntry: true, settingsEntry: true, scanMachines: {} }
 
 async function readPreferences() {
   try {
@@ -158,10 +164,13 @@ async function readPreferences() {
     return {
       sidebarEntry: parsed?.sidebarEntry !== false,
       settingsEntry: parsed?.settingsEntry !== false,
+      scanMachines: parsed?.scanMachines && typeof parsed.scanMachines === 'object' && !Array.isArray(parsed.scanMachines)
+        ? Object.fromEntries(Object.entries(parsed.scanMachines).filter(([, value]) => typeof value === 'boolean'))
+        : {},
     }
   } catch {
     // A missing or corrupt preferences file must not break the panel.
-    return { ...DEFAULT_PREFERENCES }
+    return { ...DEFAULT_PREFERENCES, scanMachines: {} }
   }
 }
 
@@ -171,6 +180,30 @@ async function writePreferences(next) {
   await fs.writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   await fs.rename(temporary, PREFERENCES_FILE)
   return next
+}
+
+/**
+ * Whether a machine should be scanned at all.
+ *
+ * The local machine always is: its conversations are the DSH side of every
+ * binding and its scan costs milliseconds. An SSH host is opt-in, because
+ * `~/.ssh/config` is a list of every host the user has ever configured — jump
+ * boxes, build machines, someone else's server — and scanning all of them by
+ * default meant fourteen machines, three unreachable ones costing 8 seconds
+ * each, and a panel full of conversations the user never asked to see.
+ *
+ * The default is "off", so a config with no entry for a host reads as off. That
+ * is deliberate: the alternative (on until switched off) is what the complaint
+ * was about.
+ */
+function machineWanted(machine, preferences) {
+  if (!machine || machine.kind !== 'ssh') return true
+  return preferences?.scanMachines?.[machine.id] === true
+}
+
+/** The ids a scan will actually visit, in config order. */
+function wantedMachineIds(machines, preferences) {
+  return machines.filter(machine => machineWanted(machine, preferences)).map(machine => machine.id)
 }
 
 /** Plugin config: DSH merges these from the profile patch / config editor. */
@@ -583,7 +616,13 @@ export async function apply(ctx, config = {}) {
       title ??= await readDshSessionTitle({ persistence, sessions: sessionStore, sessionId })
       // Claude Code lines carry `cwd` and Codex writes it into the rollout
       // header; without it the tool cannot reopen what we wrote.
-      const cwd = await readDshSessionCwd({ persistence, sessions: sessionStore, sessionId }) ?? SYNC_WORKSPACE_DIR
+      // The recorded cwd may not exist on the target machine (a DSH session
+      // exported from this Mac to a Linux server carries a `/private/tmp` path),
+      // so it is resolved against the destination before it is written.
+      const cwd = await resolveExportCwd(
+        transport,
+        await readDshSessionCwd({ persistence, sessions: sessionStore, sessionId }) ?? SYNC_WORKSPACE_DIR,
+      )
       // The export cursor is only meaningful while the file it counts into is
       // still there. A deleted or emptied rollout (the user removed it, a tool
       // rewrote it, a previous sync failed after truncating) used to leave the
@@ -994,6 +1033,13 @@ export async function apply(ctx, config = {}) {
     // An explicit refresh really refreshes: the per-machine cache exists to keep
     // the timer from re-asking a slow host, not to ignore the button.
     if (force) for (const id of Object.keys(machineScans)) delete machineScans[id]
+    // Only the machines the user switched on. `local` is always scanned; an SSH
+    // host is opt-in, because a real config lists hosts that are unreachable or
+    // belong to someone else, and scanning them all is what made the panel take
+    // 110 seconds and show fourteen machines nobody asked about.
+    const preferences = await readPreferences()
+    const wanted = machinesCache.machines.filter(machine => machineWanted(machine, preferences))
+    const wantedIds = new Set(wanted.map(machine => machine.id))
     scanning = true
     activeScan = (async () => {
       // Results are written into the cache AS EACH MACHINE REPORTS, not once at
@@ -1003,10 +1049,13 @@ export async function apply(ctx, config = {}) {
       // starting" for over a minute on a machine that was perfectly healthy.
       // Publishing incrementally means the eight machines that answer in under
       // eight seconds are on screen in under eight seconds.
-      const byMachine = { ...externalCache.byMachine }
-      const errors = { ...externalCache.errors }
+      // A machine the user switched off must not keep a stale row set on
+      // screen: its previous results are dropped here, so unticking it takes
+      // effect on the very next scan instead of lingering until restart.
+      const byMachine = Object.fromEntries(Object.entries(externalCache.byMachine).filter(([id]) => wantedIds.has(id)))
+      const errors = Object.fromEntries(Object.entries(externalCache.errors).filter(([id]) => wantedIds.has(id)))
       const started = Date.now()
-      await mapLimit(machinesCache.machines, SCAN_MACHINE_CONCURRENCY, async machine => {
+      await mapLimit(wanted, SCAN_MACHINE_CONCURRENCY, async machine => {
         // A machine that answered recently is not asked again. Without this the
         // 30-second timer re-scanned a jump host that needs 70–106 seconds for
         // 81 sessions, so the scan never actually finished: every tick started
@@ -1217,6 +1266,7 @@ export async function apply(ctx, config = {}) {
         const wantsFinishedScan = body.wait === true || (body.force === true && body.wait !== false)
         const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
         if (!wantsFinishedScan) kickScan(!!body.force)
+        const preferences = await readPreferences()
         // Re-read the DSH side every time: a session created by the import that
         // just finished (or by the agent in another tab) has to appear without
         // the user reloading the whole window, and local log reads are cheap.
@@ -1248,7 +1298,10 @@ export async function apply(ctx, config = {}) {
           scanning,
           // Machines the cache has not reported on yet, so the right-hand tree
           // can show them as pending rather than as empty.
-          pending: scanning ? machinesCache.machines.filter(machine => !(machine.id in cache.byMachine)).map(machine => machine.id) : [],
+          pending: scanning ? wantedMachineIds(machinesCache.machines, preferences).filter(id => !(id in cache.byMachine)) : [],
+          // Which machines are switched on, so the panel can render the switch
+          // without a second round trip and stay honest about what it will scan.
+          scanMachines: preferences.scanMachines,
         })
       }
 
@@ -1286,11 +1339,30 @@ export async function apply(ctx, config = {}) {
 
       case 'setPreferences': {
         const current = await readPreferences()
+        // `scanMachines` is a map of machine id → boolean. A patch MERGES into
+        // it rather than replacing it, because the panel sends one switch at a
+        // time and a replace would silently switch every other host off.
+        let scanMachines = current.scanMachines
+        if (body.scanMachines && typeof body.scanMachines === 'object' && !Array.isArray(body.scanMachines)) {
+          scanMachines = { ...current.scanMachines }
+          for (const [id, value] of Object.entries(body.scanMachines)) {
+            if (typeof value !== 'boolean') continue
+            if (value) scanMachines[id] = true
+            else delete scanMachines[id]
+          }
+        }
         const next = {
           sidebarEntry: body.sidebarEntry === undefined ? current.sidebarEntry : body.sidebarEntry !== false,
           settingsEntry: body.settingsEntry === undefined ? current.settingsEntry : body.settingsEntry !== false,
+          scanMachines,
         }
         await writePreferences(next)
+        // A switch the user just flicked must take effect now, not on the next
+        // 30-second tick: drop the whole cache so the next poll rescans with the
+        // new set instead of serving results for a host that was just turned off.
+        externalCache = { at: 0, byMachine: {}, errors: {}, dsh: externalCache.dsh }
+        for (const id of Object.keys(machineScans)) delete machineScans[id]
+        void scanExternal(true)
         return Response.json({ preferences: next })
       }
 

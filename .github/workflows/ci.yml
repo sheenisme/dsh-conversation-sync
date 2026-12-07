@@ -241,6 +241,15 @@ jobs:
           node scripts/ci/scenario.mjs --scenario safety \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-safety" --port 5410 --fixtures "$PWD/test/fixtures"
+      # ~/.ssh/config lists every host ever configured. Scanning them all by
+      # default cost 110 seconds on a real machine and filled the panel with
+      # other people's sessions, so SSH hosts are opt-in. This asserts the
+      # default, the tick, and that an unticked host is never even dialled.
+      - name: Scenario "scan" (SSH hosts are not scanned until their switch is ticked)
+        run: |
+          node scripts/ci/scenario.mjs --scenario scan \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-scan" --port 5416 --fixtures "$PWD/test/fixtures"
       - name: Scenario "placements" (the two entry switches)
         run: |
           node scripts/ci/scenario.mjs --scenario placements \

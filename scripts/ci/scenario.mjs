@@ -23,6 +23,9 @@
  *   safety    pre-flight refusal, pre-sync backup, append continuation, "both"
  *   placements the two entry switches default on and toggle independently
  *   bindings  manual by default, the checkbox gates syncing, newer side wins
+ *   codex     the export shape the Codex plugin reads, and its round trip
+ *   panel     the panel paints from cache and never waits for a slow machine
+ *   scan      SSH hosts are not scanned until their switch is ticked
  */
 import fs from 'node:fs/promises'
 import net from 'node:net'
@@ -407,6 +410,31 @@ const scenarios = {
       // stand-in instead of the real ssh.
       process.env.PATH = `${binDir}:${process.env.PATH}`
     },
+    /**
+     * Same reason as `ssh`: the stand-in must be on PATH before the harness
+     * boots. It also records every call, so "this host was never dialled" is
+     * proven by an empty log instead of by a stopwatch.
+     */
+    async scan(args) {
+      const remoteHome = path.join(args.home, 'remote-home')
+      const rollout = path.join(remoteHome, '.claude', 'projects', 'proj', 'session.jsonl')
+      await fs.mkdir(path.dirname(rollout), { recursive: true })
+      await fs.copyFile(path.join(args.fixtures, 'claude-basic.jsonl'), rollout)
+      const binDir = path.join(args.home, 'fakebin')
+      await fs.mkdir(binDir, { recursive: true })
+      await fs.writeFile(path.join(binDir, 'ssh'), [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(args.home, 'ssh-calls.log'))}`,
+        'for a in "$@"; do if [ "$a" = "-V" ]; then echo "OpenSSH_10.0p1" >&2; exit 0; fi; done',
+        'if [ "$1" = "-O" ]; then exit 0; fi',
+        'last=""',
+        'for a in "$@"; do last="$a"; done',
+        `export HOME=${JSON.stringify(remoteHome)}`,
+        'exec /bin/sh -c "$last"',
+        '',
+      ].join('\n'), { mode: 0o755 })
+      process.env.PATH = `${binDir}:${process.env.PATH}`
+    },
   },
 
   async ssh(args, rpc) {
@@ -431,6 +459,10 @@ const scenarios = {
     assert(listed.keys['ssh:fake-remote']?.endsWith('id_ed25519'),
       `the key was not resolved: ${listed.keys['ssh:fake-remote']}`)
 
+    // SSH hosts are opt-in, so the switch has to be ticked before this host is
+    // dialled at all. That default is the point: a real ~/.ssh/config lists every
+    // host ever configured, and scanning them all is what made the panel slow.
+    await rpc({ action: 'setPreferences', scanMachines: { 'ssh:fake-remote': true } })
     const scan = await rpc({ action: 'sessions', force: true })
     const rows = scan.external['ssh:fake-remote'] ?? []
     const errors = scan.errors['ssh:fake-remote'] ?? []
@@ -956,6 +988,10 @@ const scenarios = {
       assert((discovered.machines ?? []).some(machine => machine.id === 'ssh:ci-slow'),
         `the harness did not pick up the stalled host: ${JSON.stringify((discovered.machines ?? []).map(m => m.id))}`)
 
+      // SSH hosts are opt-in, so the stalled host must be ticked before it is
+      // ever dialled. The tick is what makes this scenario slow on purpose.
+      await rpc({ action: 'setPreferences', scanMachines: { 'ssh:ci-slow': true } })
+
       // The first call of a cold process: no cache at all. It must still answer
       // immediately, because that is the call the panel makes while painting.
       const first = await timed(() => rpc({ action: 'sessions', wait: false }))
@@ -1015,6 +1051,84 @@ const scenarios = {
       for (const socket of sockets) socket.destroy()
       await new Promise(resolve => silent.close(resolve))
     }
+  },
+
+  /**
+   * The per-machine scan switch.
+   *
+   * `~/.ssh/config` is a list of every host ever configured, not a list of hosts
+   * whose conversations the user wants to see. Scanning them all by default cost
+   * 110 seconds on a real machine (one jump host alone needed 100) and filled the
+   * panel with other people's sessions. So: SSH hosts are off until ticked, the
+   * local machine is always on, and a switch that is off must say so instead of
+   * looking like an empty machine.
+   */
+  async scan(args, rpc) {
+    // Two hosts, one of which must never be dialled. The stand-in ssh logs every
+    // call (set up in prepare), so "off" is proven by an empty log rather than
+    // by a stopwatch.
+    const marker = path.join(args.home, 'ssh-calls.log')
+    await fs.mkdir(path.join(args.home, '.ssh'), { recursive: true })
+    await fs.writeFile(path.join(args.home, '.ssh', 'config'), [
+      'Host wanted',
+      '  HostName 127.0.0.1',
+      '  User tester',
+      '  IdentityFile ~/.ssh/id_ed25519',
+      '',
+      'Host unwanted',
+      '  HostName 127.0.0.2',
+      '  User tester',
+      '  IdentityFile ~/.ssh/id_ed25519',
+      '',
+    ].join('\n'))
+    await fs.writeFile(path.join(args.home, '.ssh', 'id_ed25519'), 'NOT-A-REAL-KEY')
+
+    const listed = await rpc({ action: 'machines', refresh: true })
+    const ids = listed.machines.map(item => item.id)
+    assert(ids.includes('ssh:wanted') && ids.includes('ssh:unwanted'),
+      `the two hosts were not discovered: ${JSON.stringify(ids)}`)
+
+    // Default: nothing is ticked, and only the local machine is scanned.
+    const initial = await rpc({ action: 'preferences' })
+    assert(initial.preferences?.scanMachines && Object.keys(initial.preferences.scanMachines).length === 0,
+      `SSH hosts are scanned by default: ${JSON.stringify(initial.preferences?.scanMachines)}`)
+
+    const cold = await rpc({ action: 'sessions', force: true })
+    const coldMachines = Object.keys(cold.external ?? {})
+    assert(!coldMachines.includes('ssh:wanted') && !coldMachines.includes('ssh:unwanted'),
+      `an unticked host was scanned: ${JSON.stringify(coldMachines)}`)
+    assert(coldMachines.includes('local'), `the local machine must always be scanned: ${JSON.stringify(coldMachines)}`)
+    const coldCalls = await fs.readFile(marker, 'utf8').catch(() => '')
+    assert(coldCalls === '', `an unticked host was dialled: ${JSON.stringify(coldCalls.slice(0, 300))}`)
+
+    // Tick one host. It must be scanned, and the other must stay untouched.
+    const on = await rpc({ action: 'setPreferences', scanMachines: { 'ssh:wanted': true } })
+    assert(on.preferences?.scanMachines?.['ssh:wanted'] === true, `the switch did not stick: ${JSON.stringify(on)}`)
+    assert(!on.preferences.scanMachines['ssh:unwanted'], `ticking one host also ticked the other: ${JSON.stringify(on.preferences.scanMachines)}`)
+
+    const warm = await rpc({ action: 'sessions', force: true })
+    const rows = warm.external?.['ssh:wanted'] ?? []
+    assert(rows.some(row => /session\.jsonl$/.test(row.path)),
+      `the ticked host was not scanned (rows ${rows.length}, errors ${JSON.stringify(warm.errors?.['ssh:wanted'] ?? [])})`)
+    assert(!('ssh:unwanted' in (warm.external ?? {})),
+      `the unticked host was scanned anyway: ${JSON.stringify(Object.keys(warm.external ?? {}))}`)
+    const warmCalls = await fs.readFile(marker, 'utf8')
+    assert(!/127\.0\.0\.2|unwanted/.test(warmCalls), `the unticked host was dialled: ${warmCalls.slice(0, 300)}`)
+
+    // Unticking drops the rows it produced instead of leaving them on screen.
+    const off = await rpc({ action: 'setPreferences', scanMachines: { 'ssh:wanted': false } })
+    assert(!off.preferences?.scanMachines?.['ssh:wanted'], `the switch did not clear: ${JSON.stringify(off)}`)
+    const afterOff = await rpc({ action: 'sessions', force: true })
+    assert(!('ssh:wanted' in (afterOff.external ?? {})),
+      `a switched-off host kept its rows: ${JSON.stringify(Object.keys(afterOff.external ?? {}))}`)
+
+    // The stored file is what a restart reads, so it has to be right too.
+    const stored = JSON.parse(await fs.readFile(path.join(args.home, 'conversation-sync', 'preferences.json'), 'utf8'))
+    assert(stored.scanMachines && stored.scanMachines['ssh:wanted'] !== true,
+      `the preferences file does not hold the switch: ${JSON.stringify(stored)}`)
+
+    log(`scan ok: local scanned, ${ids.length - 1} ssh host(s) off, one ticked and scanned, then switched off`)
+    return { machines: ids.length, scanned: rows.length }
   },
 
   async reimport(args, rpc) {

@@ -272,7 +272,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 268 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 277 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -310,7 +310,7 @@ that unit fixtures cannot:
 | `install-dsh.mjs` | installs one DSH version so it can actually run under plain Node — it reads `@deepseek-ai/dsh-app-boot`'s peer ranges from the registry, because npm does not install the peers of a transitive package |
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
@@ -693,3 +693,50 @@ length from the log (`inspectDshLog`), and the next turn number comes from
 `data.turn` (not the envelope) so an append never restarts at turn 1 — the
 backend rejects both with `append seq mismatch` and `turn/start does not open the
 expected turn`.
+
+## A host is scanned because the user asked, not because it is configured
+
+`~/.ssh/config` is a list of every host the user has ever configured. On this
+machine it holds fourteen: jump boxes, build servers, a container that no longer
+exists, someone else's workstation. Scanning all of them by default was wrong
+three ways at once — it cost 110 seconds on a cold start, it kept three
+unreachable hosts under permanent connect timeouts, and it filled the panel with
+conversations from machines the user never asked about.
+
+So the switch is per machine and the default is **off**:
+
+- `preferences.scanMachines` is a map of machine id → `true`. An id that is
+  absent reads as off, which is what makes the default safe. The local machine is
+  not in the map at all: it is always scanned, because it is the DSH side of
+  every binding and costs milliseconds.
+- `setPreferences` **merges** the map rather than replacing it. The panel sends
+  one switch at a time (`{ scanMachines: { 'ssh:host': true } }`), and a replace
+  would silently switch every other host off — a bug that is invisible until the
+  user notices a host they never touched stopped being scanned.
+- Flicking a switch resets the cache and starts a scan immediately, instead of
+  waiting for the 30-second tick. Unticking also **drops** that machine's cached
+  rows, so a host that was just switched off does not keep showing its
+  conversations until the next restart.
+- A machine that is off renders "Scanning is off for this machine…" rather than
+  an empty list. An empty list is a claim about the machine; this is a claim
+  about the settings, and they must not look the same.
+
+The `scan` CI scenario pins all of it, and proves "never dialled" with a
+stand-in `ssh` that appends every invocation to a log: after a cold scan the log
+is empty, and after ticking one of two hosts the log names only that one. A
+timing assertion could not tell "not scanned" from "scanned and answered
+quickly".
+
+## The panel loads at app start, not when it is opened
+
+Opening the page used to be the first thing that ever asked the host for a
+session list. Two consequences: the first paint after a click was always a
+spinner, because the cache was empty by construction; and a user who never opened
+the page never triggered a scan at all, so the data was always stale by however
+long it had been since the last visit.
+
+`apply()` now warms the caches when the client attaches — `status`, `sessions`
+with `wait: false`, and `machines` — and retries once after three seconds to
+cover the window between the client attaching and the host opening its storage.
+`wait: false` is what keeps this free: it starts a scan if one is due and returns
+whatever the cache holds, so warming never blocks the UI thread on a slow host.
