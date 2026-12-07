@@ -272,7 +272,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 264 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 268 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -310,7 +310,7 @@ that unit fixtures cannot:
 | `install-dsh.mjs` | installs one DSH version so it can actually run under plain Node — it reads `@deepseek-ai/dsh-app-boot`'s peer ranges from the registry, because npm does not install the peers of a transitive package |
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
@@ -486,6 +486,47 @@ forever, to answer a question nobody was looking at. Three changes:
   user pressed a button would otherwise write its older snapshot over the fresher
   one — the panel could show a binding as unchecked immediately after the user
   checked it. A stale response is now dropped instead of applied.
+
+## The panel must never wait for the slowest machine
+
+The panel used to sit on "Loading sessions… (the plugin host is still starting)"
+forever. The host was not the problem: it answered `status` in 12 milliseconds
+with `ready: true`. What took **119 seconds** was the `sessions` route, which
+awaited a full scan of every machine, and it sat inside the panel's
+`Promise.all` — so nothing painted at all, not even the version number that
+arrives instantly.
+
+The scan was slow for a real reason. Thirteen of the fourteen machines answered
+in under 20 seconds combined; `BAAI-Ascend` alone took 100 seconds for 81
+sessions, because its jump host costs ~700 ms per round trip and each rollout
+cost three of them. Four changes:
+
+- **`sessions` no longer always awaits a scan.** `{ wait: true }` (or a `force`
+  without `wait: false`) still waits, which is what the CI scenarios need. Any
+  other call returns the current cache immediately and starts the scan in the
+  background, so the panel paints from whatever is already known.
+- **The snapshot is honest about what it does not know.** It carries `scanning`
+  and `pending`, the ids of machines that have not reported yet, and the tree
+  renders "Looking for sessions on this machine…" for those. A machine that has
+  not answered must not look like a machine with no conversations.
+- **Each machine keeps its own result and its own two-minute TTL.** A single
+  whole-cache TTL meant the 30-second timer restarted a scan that had never
+  finished, so a slow host was rescanned forever and never got to contribute.
+- **The panel applies each RPC as it arrives.** `load()` runs five calls; before,
+  one rejection hid all five. Now each branch applies its own slice behind a
+  generation guard, and `loading` is cleared by the `status` answer.
+
+The last one is pinned by the `panel` CI scenario, which is worth reading before
+changing it: the stall has to be *manufactured*, and the obvious ways do not
+work. Many local rollouts scan in 70 ms — volume proves nothing. A refused port
+fails instantly. What works is a `net` server that accepts the TCP connection and
+then says nothing, so `ssh` dies at the banner exchange after its own
+`ConnectTimeout`, plus an `IdentityFile` that really exists (otherwise the
+transport refuses before it dials). The scenario then asserts the fast answer is
+under five seconds, the waited scan is over one second, and the fast answer is at
+least five times faster than the scan it refuses to wait for — because a green
+run on a machine where the answer was always going to be fast would prove
+nothing.
 
 ## What the panel relies on being true
 

@@ -1,3 +1,10 @@
+import zlib from 'node:zlib'
+
+/** Compress bytes the way Codex does when it packs a rollout in place. */
+export function zstdCompress(buffer) {
+  return zlib.zstdCompressSync(buffer)
+}
+
 /** Shared test helpers: a pure in-memory transport implementing the facade
  *  used by discovery.js and readJsonlDelta (stat/list/read/home/write/append). */
 

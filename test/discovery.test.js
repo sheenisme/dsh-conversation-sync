@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { walk, scanMachine } from '../lib/discovery.js'
-import { memoryTransport } from './helpers.js'
+import { memoryTransport, zstdCompress } from './helpers.js'
 
 test('walk(): recursive listing honors depth, suffix predicate, dotfile/symlink skip', async () => {
   const t = memoryTransport({
@@ -63,6 +63,64 @@ test('scanMachine(): a session carries a human title and a readable preview', as
   assert.match(session.preview, /Refactor the tokenizer/)
   assert.match(session.preview, /I will split it out\./)
   assert.match(session.preview, /Also add a test/)
+})
+
+test('scanMachine(): a compressed rollout is read once, not three times', async () => {
+  // A `.jsonl.zst` cannot be read by offset, so the whole file is read and
+  // unpacked. It used to be read TWICE — once here and once more by the line
+  // counter, which had just been given the very same bytes — plus a `stat`. Over
+  // SSH each of those is a round trip, and a host with 61 compressed rollouts
+  // spent two minutes in pure latency: on BAAI-Ascend the full scan measured
+  // 100 seconds with 118 reads and 63 stats, and 71 seconds with zero reads once
+  // the count came out of the text already in hand.
+  const home = '/home/tester'
+  const line = '{"type":"session_meta","payload":{"id":"t1","thread_source":"user"}}\n' +
+    '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello zstd"}]}}\n'
+  const t = memoryTransport({
+    [`${home}/.codex/sessions/2026/01/01/rollout-z.jsonl.zst`]: zstdCompress(Buffer.from(line)),
+  })
+  const calls = { stat: 0, read: 0, readWhole: 0 }
+  const stat = t.stat.bind(t)
+  const read = t.read.bind(t)
+  const target = `${home}/.codex/sessions/2026/01/01/rollout-z.jsonl.zst`
+  t.stat = async p => { if (p === target) calls.stat += 1; return await stat(p) }
+  t.read = async (p, o, l) => { if (p === target) calls.read += 1; return await read(p, o, l) }
+  t.readWhole = async p => {
+    calls.readWhole += 1
+    const info = await stat(p)
+    return info ? { ...info, bytes: await read(p, 0) } : undefined
+  }
+  const { sessions, errors } = await scanMachine({ id: 'local' }, { transport: t, home })
+  assert.deepEqual(errors, [])
+  const codex = sessions.find(s => s.kind === 'codex')
+  assert.equal(codex.preview, 'hello zstd')
+  assert.equal(codex.count, 2)
+  assert.equal(calls.readWhole, 1, 'one whole-file read')
+  // `readWhole` does the reading itself, so the counter proves discovery never
+  // issued a read of its own — the second full read the line counter used to
+  // make is gone.
+  assert.equal(calls.read, 0, 'the counter must not read the file a second time')
+  assert.equal(calls.stat, 0, 'the stat rides along with the bytes')
+})
+
+test('scanMachine(): without readWhole a compressed rollout still costs one read', async () => {
+  // A transport that predates `readWhole` must still not read the file twice:
+  // the stat and the single read are what remain.
+  const home = '/home/tester'
+  const line = '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"plain"}]}}\n'
+  const t = memoryTransport({
+    [`${home}/.codex/sessions/2026/01/01/rollout-p.jsonl.zst`]: zstdCompress(Buffer.from(line)),
+  })
+  const calls = { stat: 0, read: 0 }
+  const stat = t.stat.bind(t)
+  const read = t.read.bind(t)
+  const target = `${home}/.codex/sessions/2026/01/01/rollout-p.jsonl.zst`
+  t.stat = async p => { if (p === target) calls.stat += 1; return await stat(p) }
+  t.read = async (p, o, l) => { if (p === target) calls.read += 1; return await read(p, o, l) }
+  const { sessions } = await scanMachine({ id: 'local' }, { transport: t, home })
+  assert.equal(sessions.find(s => s.kind === 'codex').preview, 'plain')
+  assert.equal(calls.read, 1)
+  assert.equal(calls.stat, 1)
 })
 
 test('scanMachine(): a rollout with no readable text still lists, with an empty preview', async () => {

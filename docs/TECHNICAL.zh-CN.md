@@ -214,7 +214,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 264 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 268 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -242,7 +242,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | `install-dsh.mjs` | 安装一个 DSH 版本，使其能在纯 Node 下真正运行——它从 registry 读取 `@deepseek-ai/dsh-app-boot` 的 peer 范围，因为 npm 不会安装传递依赖的 peer |
 | `harness.mjs` | 共享的 profile 引导、健康行等待、激活检查与 auth-cookie 握手 |
 | `boot-check.mjs` | 「这个 DSH 版本是否支持插件」：安装、启动、导入、回读 |
-| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
+| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
 
 `.github/workflows/ci.yml` 运行三个 job：
 
@@ -381,6 +381,32 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 - 每次 `load()` 取一个世代号。一次慢轮询如果用户在按下按钮之后才返回，就会把它那份更旧的
   快照写到更新的快照之上——面板可能刚被用户勾选就显示成未勾选。现在过期响应会被丢弃，
   而不是被应用。
+
+## 面板不能等最慢的那台机器
+
+面板曾经永远停在「正在加载会话……（插件宿主还在启动）」。问题不在宿主：它 12 毫秒就回答了
+`status`，而且是 `ready: true`。真正花掉 **119 秒**的是 `sessions` 路由，它会等待对全部机器
+的一整轮扫描，而这次调用正躺在面板的 `Promise.all` 里——于是一个像素都没画出来，连立刻就能
+拿到的版本号也没有。
+
+扫描慢是有真实原因的。十四台机器里有十三台加起来不到 20 秒；只有 `BAAI-Ascend` 一台就花了
+100 秒，因为它的跳板机每次往返约 700 毫秒，而每条 rollout 需要三次往返。四处改动：
+
+- **`sessions` 不再总是等待扫描。** `{ wait: true }`（或没有 `wait: false` 的 `force`）仍然等待，
+  CI 场景需要这个行为。其余调用立刻返回当前缓存并在后台开始扫描，所以面板能先用已知内容画出来。
+- **快照如实说明自己不知道什么。** 它带着 `scanning` 和 `pending`（尚未回报的机器 id），
+  树里对它们显示「正在查找这台机器上的会话……」。没回报的机器不能看起来像一台没有会话的机器。
+- **每台机器各自保留结果和各自的两分钟 TTL。** 过去整块缓存共用一个 TTL，30 秒的定时器会把
+  一轮从没跑完的扫描重新开始，于是慢机器被无限重扫、永远没机会贡献结果。
+- **面板收到哪个 RPC 就先应用哪个。** `load()` 发五个调用；过去一个失败就藏起另外四个。现在
+  每个分支在世代号保护下各自应用自己那一片，`loading` 由 `status` 的回答清掉。
+
+最后一条由 `panel` CI 场景钉住，改动前值得先读它：这个卡顿必须被*制造*出来，而显而易见的方法
+都不行。大量本地 rollout 扫描只要 70 毫秒——堆数量什么也证明不了。拒绝连接的端口会立刻失败。
+真正有效的是一个只接受 TCP 连接却一言不发的 `net` 服务器，`ssh` 会在自己的 `ConnectTimeout`
+之后死于 banner 交换；此外 `IdentityFile` 必须真实存在（否则传输层在拨号之前就拒绝了）。场景
+随后断言快速回答在五秒以内、等待的扫描超过一秒，且快速回答至少比它拒绝等待的扫描快五倍——
+因为在一个「本来就快」的机器上跑绿，什么也证明不了。
 
 ## 面板依赖哪些「必须成立」的细节
 

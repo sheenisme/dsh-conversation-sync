@@ -298,30 +298,53 @@ window.__ModuleLoader__.load({
       const loadGen = useRef(0)
       const load = useCallback(async (force = false) => {
         const mine = ++loadGen.current
-        try {
-          const [m, sess, b, p, st] = await Promise.all([
-            rpc('machines', force ? { refresh: true } : {}),
-            rpc('sessions', { force }),
-            rpc('bindings'),
-            rpc('preferences'),
-            rpc('status'),
-          ])
-          if (mine !== loadGen.current) return
-          setStatus(st ?? {})
-          setMachines(m.machines ?? [])
-          setMachineWarnings(m.warnings ?? [])
-          setKeys(m.keys ?? {})
-          setCache(sess)
-          setBindings(b.bindings ?? [])
-          setStates(b.states ?? [])
-          setComparisons(b.comparisons ?? {})
-          setPrefs(p.preferences ?? { sidebarEntry: true, settingsEntry: true })
-          setError('')
-          setLoading(false)
-        } catch (e) {
-          if (mine !== loadGen.current) return
-          // "not ready" resolves itself; anything else is a real error to show.
-          if (!/not ready/i.test(e.message)) { setError(e.message); setLoading(false) }
+        // Each call lands on its own, and the loading state is cleared by the
+        // FIRST one that answers rather than by the last. They used to be one
+        // Promise.all, so a single slow reply held back every other field: a
+        // machine scan that took 110 seconds left the info bar showing `v—` and
+        // the lists showing "the plugin host is still starting", although
+        // `status` had answered in 12 milliseconds.
+        //
+        // `status` is the readiness signal — it is the only route the host
+        // serves before its storage opens, and it answers in single-digit
+        // milliseconds once the host is up. Everything else is a payload that
+        // may arrive later.
+        const settle = (promise, fn) =>
+          promise.then(value => {
+            if (mine !== loadGen.current) return undefined
+            fn(value)
+            return true
+          }, error => error)
+        const [statusResult] = await Promise.all([
+          settle(rpc('status'), value => {
+            setStatus(value ?? {})
+            // The host answered, so it is up. Paint the panel now; the lists
+            // fill in as their own calls resolve.
+            setError('')
+            setLoading(false)
+          }),
+          settle(rpc('machines', force ? { refresh: true } : {}), value => {
+            setMachines(value.machines ?? [])
+            setMachineWarnings(value.warnings ?? [])
+            setKeys(value.keys ?? {})
+          }),
+          // `wait: false` is the panel's contract: start a scan if one is due,
+          // answer from the cache immediately, and let the poll fill the trees
+          // in. Without it a refresh would freeze the window for the whole scan.
+          settle(rpc('sessions', force ? { force: true, wait: false } : { wait: false }), value => setCache(value)),
+          settle(rpc('bindings'), value => {
+            setBindings(value.bindings ?? [])
+            setStates(value.states ?? [])
+            setComparisons(value.comparisons ?? {})
+          }),
+          settle(rpc('preferences'), value => setPrefs(value.preferences ?? { sidebarEntry: true, settingsEntry: true })),
+        ])
+        if (mine !== loadGen.current) return
+        // Only a host that answered NOTHING keeps the loading state, and then
+        // only while it is still starting; a real error has to be visible.
+        if (statusResult !== true) {
+          const message = statusResult?.message ?? 'the plugin host did not answer'
+          if (!/not ready/i.test(message)) { setError(message); setLoading(false) }
         }
       }, [])
 
@@ -516,9 +539,15 @@ window.__ModuleLoader__.load({
             hidden,
             errors: cache.errors?.[machine.id] ?? [],
             kinds: [...byKind.entries()].map(([kind, rows]) => ({ kind, rows })),
+            // A scan that is still running has not reported on this machine yet.
+            // Saying "no sessions" for it would be a lie, and it is the lie that
+            // made a healthy host look broken: eleven machines answered in
+            // seconds while one jump host was still working, and the panel
+            // showed the whole list as empty.
+            pending: (cache.pending ?? []).includes(machine.id),
           }
         })
-      }, [machines, cache.external, cache.errors, showAutomated, showArchived, showCompacted])
+      }, [machines, cache.external, cache.errors, cache.pending, showAutomated, showArchived, showCompacted])
 
       const setPreference = async patch => {
         try {
@@ -749,7 +778,7 @@ window.__ModuleLoader__.load({
       const renderRight = () => {
         if (loading) return jsx('div', { className: 'cs-empty', children: t('panel.loading') })
         if (!rightTree.length) return jsx('div', { className: 'cs-empty', children: t('panel.noExternal') })
-        return rightTree.map(({ machine, total, stubs, hidden, errors, kinds }) => {
+        return rightTree.map(({ machine, total, stubs, hidden, errors, kinds, pending }) => {
           const machineKey = `m:${machine.id}`
           const machineOpen = openGroups[machineKey] !== false || forceOpen.has(machineKey)
           const isSsh = machine.kind === 'ssh'
@@ -763,6 +792,13 @@ window.__ModuleLoader__.load({
                 children: jsxs('div', {
                   children: [
                     errors.length ? jsx('div', { className: 'cs-warn', style: { padding: '4px 6px 4px 20px' }, children: errors.join(' · ') }) : null,
+                    // The machine has not reported yet. An empty group with no
+                    // explanation reads as "you have no conversations here".
+                    pending && !total && !stubs ? jsx('div', {
+                      className: 'cs-itemMeta',
+                      style: { padding: '2px 6px 2px 20px' },
+                      children: t('panel.machinePending'),
+                    }) : null,
                     // Say why the visible row count and the clickable count differ,
                     // otherwise "not importable" rows look like a bug.
                     hidden ? jsx('div', {
@@ -1249,6 +1285,7 @@ window.__ModuleLoader__.load({
       'panel.newerEqual': 'in step',
       'panel.newerUnknown': 'unknown',
       'panel.loading': 'Loading sessions… (the plugin host is still starting)',
+      'panel.machinePending': 'Looking for sessions on this machine…',
       'panel.placement': 'Show this page in:',
       'panel.sidebarEntry': 'left sidebar',
       'panel.settingsEntry': 'Settings',
@@ -1354,6 +1391,7 @@ window.__ModuleLoader__.load({
       'panel.newerEqual': '一致',
       'panel.newerUnknown': '未知',
       'panel.loading': '正在加载会话……（插件宿主还在启动）',
+      'panel.machinePending': '正在查找这台机器上的会话……',
       'panel.placement': '入口位置：',
       'panel.sidebarEntry': '左侧边栏',
       'panel.settingsEntry': '设置页',

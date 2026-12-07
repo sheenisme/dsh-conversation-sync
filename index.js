@@ -53,7 +53,27 @@ const DIRECTIONS = ['in', 'out', 'both', 'auto']
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 const SCAN_TTL_MS = 15_000
 const SCAN_INTERVAL_MS = 30_000
+/**
+ * How long one machine's finished scan stays usable.
+ *
+ * Two minutes, not the 15 seconds the whole-cache TTL used, because the point
+ * of a per-machine cache is that a host which needs over a minute to answer is
+ * not asked again the moment it answers. A cheap local host still refreshes on
+ * the 30-second timer: the TTL only skips a machine whose own result is fresh.
+ */
+const MACHINE_TTL_MS = 120_000
 const POLL_INTERVAL_MS = 2_000
+/**
+ * How many machines are scanned at once.
+ *
+ * Four was chosen when a scan was a handful of round trips per host. It is now
+ * the cap on a scan that publishes results as they arrive, so it also bounds
+ * how long the SLOWEST host can hold up the ones behind it: a machine that
+ * takes 100 seconds (a jump host with 700 ms per command) would otherwise keep
+ * five untouched hosts off screen for the whole time. Eight machines in flight
+ * costs a plugin host nothing — each one is a single multiplexed ssh process.
+ */
+const SCAN_MACHINE_CONCURRENCY = 8
 
 const bindingSchema = z.object({
   id: z.string(),
@@ -194,6 +214,19 @@ export async function apply(ctx, config = {}) {
   let statesTable
   let machinesCache = { machines: [{ id: 'local', label: 'Local machine', kind: 'local' }], warnings: [] }
   let externalCache = { at: 0, byMachine: {}, errors: {}, dsh: [] }
+  /**
+   * The last finished scan of each machine, and when it finished.
+   *
+   * Kept per machine, not per scan, because the machines are wildly unequal: on
+   * this desk thirteen hosts answer in under 20 seconds in total while one jump
+   * host takes 70–106 seconds for 81 sessions. A single TTL meant the timer
+   * re-scanned everything every 30 seconds, so the slow host never finished
+   * before the next scan started — it was permanently re-scanning, and the
+   * `sessions` route waited behind it forever. A per-machine TTL lets the cheap
+   * hosts refresh on schedule and the slow one refresh only when its own result
+   * is actually old.
+   */
+  const machineScans = {}
   /**
    * The DSH half of a scan is CHEAP and it is the half that changes without us
    * doing anything: every agent turn adds messages, the title plugin renames the
@@ -958,17 +991,50 @@ export async function apply(ctx, config = {}) {
     // empty until the scan happened to finish.
     if (scanning) return activeScan ?? externalCache
     if (!force && Date.now() - externalCache.at < SCAN_TTL_MS) return externalCache
+    // An explicit refresh really refreshes: the per-machine cache exists to keep
+    // the timer from re-asking a slow host, not to ignore the button.
+    if (force) for (const id of Object.keys(machineScans)) delete machineScans[id]
     scanning = true
     activeScan = (async () => {
-      const byMachine = {}
-      const errors = {}
-      const results = await mapLimit(machinesCache.machines, 4, scanMachineInto)
-      for (const result of results) {
-        if (!result) continue
+      // Results are written into the cache AS EACH MACHINE REPORTS, not once at
+      // the end. A cold scan of thirteen hosts took 110 seconds (one jump-host
+      // machine alone needed 100), and the panel renders nothing until the last
+      // one answers — which is what made it sit on "the plugin host is still
+      // starting" for over a minute on a machine that was perfectly healthy.
+      // Publishing incrementally means the eight machines that answer in under
+      // eight seconds are on screen in under eight seconds.
+      const byMachine = { ...externalCache.byMachine }
+      const errors = { ...externalCache.errors }
+      const started = Date.now()
+      await mapLimit(machinesCache.machines, SCAN_MACHINE_CONCURRENCY, async machine => {
+        // A machine that answered recently is not asked again. Without this the
+        // 30-second timer re-scanned a jump host that needs 70–106 seconds for
+        // 81 sessions, so the scan never actually finished: every tick started
+        // a fresh one and the host was under permanent load. The cache is per
+        // machine, so a slow host no longer slows down the ones that are cheap.
+        const known = machineScans[machine.id]
+        if (known && started - known.at < MACHINE_TTL_MS) {
+          byMachine[machine.id] = known.sessions
+          if (known.errors.length) errors[machine.id] = known.errors
+          else delete errors[machine.id]
+          return
+        }
+        const result = await scanMachineInto(machine)
+        if (!result) return
+        machineScans[machine.id] = { at: Date.now(), sessions: result.sessions, errors: result.errors }
         byMachine[result.machineId] = result.sessions
         if (result.errors.length) errors[result.machineId] = result.errors
+        else delete errors[result.machineId]
+        // `at` is the time of the OLDEST machine result still on screen, so the
+        // TTL never treats a half-finished scan as fresh and skips the rest.
+        externalCache = { at: started, byMachine: { ...byMachine }, errors: { ...errors }, dsh: externalCache.dsh }
+      })
+      externalCache = {
+        at: Date.now(),
+        byMachine,
+        errors,
+        dsh: await listDshSessions({ persistence, sessions: sessionStore, logger }),
       }
-      externalCache = { at: Date.now(), byMachine, errors, dsh: await listDshSessions({ persistence, sessions: sessionStore, logger }) }
       return externalCache
     })()
     try {
@@ -977,6 +1043,24 @@ export async function apply(ctx, config = {}) {
       scanning = false
       activeScan = null
     }
+  }
+
+  /**
+   * The same scan, started but not waited for.
+   *
+   * The `sessions` route used to `await` a cold scan, so the panel's very first
+   * request blocked for 110 seconds and every later field (version, uptime,
+   * bindings) waited behind it in the client's Promise.all. A caller that only
+   * wants "whatever you have, and please refresh in the background" uses this
+   * instead: the cache comes back immediately, and the panel fills in as
+   * machines report through its 5-second poll.
+   */
+  const kickScan = force => {
+    if (scanning) return
+    if (!force && Date.now() - externalCache.at < SCAN_TTL_MS) return
+    void scanExternal(force).catch(error => {
+      logger.warn?.(`[conversation-sync] background scan failed: ${error?.message ?? error}`)
+    })
   }
 
   // What key each machine will actually use, so the panel can show the path
@@ -1115,11 +1199,28 @@ export async function apply(ctx, config = {}) {
         return Response.json({ machines: machinesCache.machines, warnings: machinesCache.warnings, keys: await keyPaths() })
 
       case 'sessions': {
-        const cache = await scanExternal(!!body.force)
+        // Two callers, two contracts. The panel polls with `wait:false` and must
+        // never block: it paints whatever the cache holds and lets the 5-second
+        // poll fill in each machine as the background scan reports it. The CLI
+        // scenarios pass `force:true` and DO want the finished scan, because
+        // they assert on its result immediately afterwards.
+        //
+        // Before this split the route always awaited a cold scan, so the panel's
+        // first request took 110 seconds and its "loading" state outlived the
+        // user's patience — the exact "still starting" symptom, on a host that
+        // had been ready for over a minute.
+        //
+        // `force:true` keeps meaning "wait for a finished scan" so the existing
+        // scenario calls are unchanged; the panel opts out explicitly with
+        // `wait:false`, because a refresh button should start a scan and return,
+        // not freeze the window until the slowest jump host answers.
+        const wantsFinishedScan = body.wait === true || (body.force === true && body.wait !== false)
+        const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
+        if (!wantsFinishedScan) kickScan(!!body.force)
         // Re-read the DSH side every time: a session created by the import that
         // just finished (or by the agent in another tab) has to appear without
         // the user reloading the whole window, and local log reads are cheap.
-        cache.dsh = await listDshNow()
+        const dsh = await listDshNow()
         // The panel groups the DSH side by workspace, and a session cannot name
         // its profile (the header has no such field), so the workspace list is
         // the only honest first level. `sessionIds` comes back already filtered
@@ -1136,12 +1237,18 @@ export async function apply(ctx, config = {}) {
           logger.warn?.(`[conversation-sync] cannot list workspaces: ${error?.message ?? error}`)
         }
         return Response.json({
-          dsh: cache.dsh,
+          dsh,
           external: cache.byMachine,
           errors: cache.errors,
           warnings: machinesCache.warnings,
           workspaces: workspaceList,
           at: cache.at,
+          // What the panel needs to say "still looking" honestly instead of
+          // "nothing here": a scan is running and this snapshot is partial.
+          scanning,
+          // Machines the cache has not reported on yet, so the right-hand tree
+          // can show them as pending rather than as empty.
+          pending: scanning ? machinesCache.machines.filter(machine => !(machine.id in cache.byMachine)).map(machine => machine.id) : [],
         })
       }
 

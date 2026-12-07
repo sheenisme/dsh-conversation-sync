@@ -173,6 +173,49 @@ test('inspect(): size, mtime, line count and the head of the file in one call', 
   })
 })
 
+test('inspect(): the head window grows to fit a long first line, in the same call', async () => {
+  // Codex keeps its whole `session_meta` on line one — measured at 19.7–22.3 KB
+  // on a real machine — and `thread_source` lives in it. A window that stops
+  // inside that line reads no field of it at all, which is how 12 automated
+  // guardian reviews came to be listed as conversations the user had written.
+  // The window is therefore widened on the REMOTE side, where asking costs
+  // nothing, instead of paying a second round trip to finish the line.
+  await withStubSsh(async ({ remote }) => {
+    const transport = new OpenSshTransport({ host: 'h' })
+    transport._home = remote
+    const file = path.join(remote, 'long-header.jsonl')
+    const header = `{"thread_source":"guardian_review","pad":"${'x'.repeat(40000)}"}`
+    await fs.writeFile(file, `${header}\n{"type":"event_msg"}\n`)
+    const info = await transport.inspect(file)
+    assert.ok(info.head.length > 40000, `head must cover the whole first line, got ${info.head.length}`)
+    assert.match(info.head.toString(), /"thread_source":"guardian_review"/)
+    // A small file is read whole: then no probe can ever need a second trip.
+    const small = path.join(remote, 'small.jsonl')
+    await fs.writeFile(small, '{"a":1}\n{"b":2}\n')
+    const whole = await transport.inspect(small)
+    assert.equal(whole.head.length, whole.size)
+  })
+})
+
+test('readWhole(): the bytes and the stat in one round trip', async () => {
+  // A compressed rollout cannot be read by offset, so it is read entire. Doing
+  // that with `stat` + `read` cost two round trips for one answer; on a jump host
+  // with 2.5-second round trips and 61 compressed rollouts that was minutes of
+  // pure latency.
+  await withStubSsh(async ({ remote }) => {
+    const transport = new OpenSshTransport({ host: 'h' })
+    transport._home = remote
+    const file = path.join(remote, 'rollout.jsonl.zst')
+    const payload = Buffer.from('compressed bytes here\n')
+    await fs.writeFile(file, payload)
+    const whole = await transport.readWhole(file)
+    assert.equal(whole.size, payload.length)
+    assert.ok(whole.mtimeMs > 0)
+    assert.deepEqual(whole.bytes, payload)
+    assert.equal(await transport.readWhole(path.join(remote, 'nope.zst')), undefined)
+  })
+})
+
 test('findFiles(): the whole tree in one round trip, depth-limited', async () => {
   await withStubSsh(async ({ remote }) => {
     const transport = new OpenSshTransport({ host: 'h' })
