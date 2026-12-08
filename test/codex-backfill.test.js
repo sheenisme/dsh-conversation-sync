@@ -30,7 +30,7 @@ test('codexHomeOf(): finds the home a rollout belongs to, both separators', () =
   assert.equal(codexHomeOf(undefined), undefined)
 })
 
-test('triggerCodexBackfill(): runs the tool\'s own scan against the right home', async () => {
+test('triggerCodexBackfill(): reads the rollout so Codex materialises its row', async () => {
   const exec = recorder()
   const result = await triggerCodexBackfill({ exec, rolloutPath: ROLLOUT, posix: true })
   assert.deepEqual(result, { attempted: true, listed: true, reason: 'listed' })
@@ -40,17 +40,37 @@ test('triggerCodexBackfill(): runs the tool\'s own scan against the right home',
   // The home comes from the rollout, and it is EXPORTED: `codex app-server`
   // reads CODEX_HOME, not the shell variable we happen to have set.
   assert.match(script, /CODEX_HOME='\/home\/dev\/\.codex'; export CODEX_HOME/)
-  // Both halves of the JSON-RPC exchange must be there. `thread/list` without
-  // `useStateDbOnly` is the SCANNING listing - the only one that backfills a
-  // `threads` row from a rollout on disk (measured; the DB-only listing the
-  // editor uses never does).
   assert.match(script, /"method":"initialize"/)
-  assert.match(script, /"method":"thread\/list"/)
-  assert.doesNotMatch(script, /useStateDbOnly/, 'the scan must be the scanning listing')
+  // `thread/read` is the call that upserts the `threads` row without taking a
+  // writer lock. Measured against 0.174.0-alpha.17: 0 rows from start-up, 0
+  // from a scanning `thread/list`, 1 from `thread/read` — while `thread/resume`
+  // also writes one but refuses with "already has an active writer" whenever
+  // the editor holds the thread, so it cannot be the mechanism.
+  assert.match(script, /"method":"thread\/read","params":\{"threadId":"01a33333-1111-7ccc-8ddd-eeeeffff0009"\}/)
+  assert.doesNotMatch(script, /thread\/resume/, 'resume would fight the editor for the writer lock')
+  // The receipt is the listing the picker itself runs, so `useStateDbOnly` must
+  // be there: a row that only shows up in a scanning listing is still invisible.
+  assert.match(script, /"method":"thread\/list","params":\{"limit":200,"useStateDbOnly":true\}/)
+  // Matching the listing's own response line, not the whole stream: thread
+  // notifications carry the id too and would make every run look successful.
+  assert.match(script, /grep '"id":2'/)
   // The pipe has to stay open for the write to land: closing stdin right after
   // the request kills the process mid-write (measured - the row never appears).
   assert.match(script, /sleep 1/)
+  assert.match(script, /sleep 3/)
   assert.match(script, /sleep 4/)
+})
+
+test('triggerCodexBackfill(): a listing that omits the thread is not a success', async () => {
+  // A build that answers `thread/read` but never writes the row must be
+  // reported as absent, not as "the picker was refreshed".
+  const result = await triggerCodexBackfill({
+    exec: recorder('absent'),
+    rolloutPath: ROLLOUT,
+    posix: true,
+  })
+  assert.equal(result.attempted, true)
+  assert.equal(result.listed, false)
 })
 
 test('triggerCodexBackfill(): prefers the editor\'s own binary over PATH', async () => {
