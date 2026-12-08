@@ -554,6 +554,24 @@ DSH 侧在文件层面还原，因为 `SessionPersistence` 没有暴露删除或
 或在同步创建了会话时删除它（`removeSessionDir`）。会话日志是多帧 zstd，所以这里每个读取器
 都按 `28 b5 2f fd` 魔数分割帧——解压整个文件只会得到头部帧。
 
+### 锁的 inode 是回滚唯一不能碰的东西
+
+`dsh-session-persistence-jsonl` 对每个写句柄在其生命周期内持有一个
+`session.lock` 上的非阻塞 `flock(2)`，而 POSIX 锁命名的是 **inode**，不是路径。旧版本通过
+删除活动目录、再把备份复制进一个新目录来还原会话。这会把被锁的 inode unlink 掉：驻留的
+DSH 会话仍持有孤儿 inode 上的 flock，下一个写入者新建 `session.lock` 并成功加锁，于是两个
+写入者共用一个日志。DSH 自己的租约模块把这件事点名为「harness 里没有任何地方会这么做」：
+
+> A POSIX lock names an inode, not a path … Removing a live session's lock file
+> therefore forfeits exclusion on POSIX (nothing in the harness does so).
+
+所以现在还原是**就地**的：日志经由其既有路径覆写，锁文件既不还原也不删除，inode 因此存活，
+DSH 的互斥得以保持。`restoreSessionDir` 与 `removeSessionDir` 都会在会话仍驻留时直接拒绝
+（`ESESSIONRESIDENT`），因为在活动写入者脚下覆写日志是一种更安静的破坏：内存里的日志会保留
+文件上已经没有的事件。用户会被告知关闭该会话，这是让文件成为权威的唯一方式。
+`test/dsh-migrate.test.js` 用三个测试钉住这个不变量：还原前后 inode 不变、会话驻留时删除被拒、
+被拒的还原不会改动活动日志的任何一个字节。
+
 `lib/dsh-migrate.js` 用同样的帧处理来迁移旧版本导入到按机器分的工作区中的会话：它复制
 目录，重写第一帧中的 `cwd`（每个事件帧保持字节不变），删除原目录，然后由调用方把会话挂到
 唯一的 `会话同步` 工作区。仅仅搬动文件还不够——只有当工作区的记录列出了某个会话，它才会
