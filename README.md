@@ -102,6 +102,13 @@ completely or not at all:
 3. **Verify, then roll back.** After writing, both sides are read again. A
    mismatch restores the previous state from the backups.
 
+Backups are bounded. A successful sync prunes its own history down to the newest
+`keepBackups` copies per session or file (default 10) and anything older than
+`backupMaxAgeDays` (default 7). Without that ceiling a fast poll loop writes one
+copy per sync forever — a real incident produced 11,596 copies and 393 MB in
+under six hours. A failed sync keeps its backup for the rollback that follows,
+and an entry the plugin cannot recognise is never deleted.
+
 > **Warning — exporting modifies live files.** Export appends messages to the
 > original tool's session files. Backups are taken before every write and
 > restored on failure, but data loss is still possible. Leave the export

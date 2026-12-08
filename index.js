@@ -30,6 +30,7 @@ import { shortenTitle } from './lib/discovery.js'
 import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, readDshSessionCwd, dshSessionExists, countDshEvents, inspectDshLog } from './lib/dsh-sessions.js'
 import { compareSides, resolveDirection } from './lib/newer.js'
 import { SyncRollback, diagnoseFailure, preflight } from './lib/rollback.js'
+import { pruneBackups } from './lib/dsh-store.js'
 import { migrateIntoSyncWorkspace } from './lib/dsh-migrate.js'
 import { suggestPath } from './lib/layout.js'
 
@@ -215,6 +216,10 @@ export const Config = Schema.object({
     .description('How often enabled bindings poll their source files for changes.'),
   autoSync: Schema.boolean().default(true)
     .description('Sync bindings that opt into autoSync whenever a change is detected.'),
+  keepBackups: Schema.natural().min(1).max(200).default(10)
+    .description('How many pre-sync backups to keep per session or file. Each sync writes one undo record; without a ceiling a fast poll loop fills the disk.'),
+  backupMaxAgeDays: Schema.natural().min(1).max(365).default(7)
+    .description('Delete pre-sync backups older than this many days, even when fewer than keepBackups exist.'),
 })
 
 /**
@@ -235,7 +240,7 @@ function dirOf(machine, filePath) {
 }
 
 export async function apply(ctx, config = {}) {
-  const settings = { hostKeyMode: 'accept-new', pollIntervalMs: 2000, autoSync: true, ...config }
+  const settings = { hostKeyMode: 'accept-new', pollIntervalMs: 2000, autoSync: true, keepBackups: 10, backupMaxAgeDays: 7, ...config }
   const logger = ctx.logger ?? console
   const sessionStore = ctx.sessions
   const persistence = ctx.sessionPersistence
@@ -845,6 +850,21 @@ export async function apply(ctx, config = {}) {
       })
 
       await rollback.succeed(snapshot)
+      // The undo record is only useful until the next successful sync replaces
+      // it. Pruning here - after succeed(), never before verify() - means a
+      // failed sync keeps its backup for the rollback that follows, and a
+      // healthy loop cannot accumulate one copy per poll. Failures are silent
+      // on purpose: a backup that cannot be deleted must not fail a sync that
+      // already landed.
+      void pruneBackups({
+        backupRoot: BACKUP_ROOT,
+        keep: settings.keepBackups,
+        maxAgeMs: settings.backupMaxAgeDays * 24 * 60 * 60 * 1000,
+      }).then(report => {
+        if (report.removed.length) {
+          logger.debug?.(`[conversation-sync] pruned ${report.removed.length} old backup(s), ${(report.bytes / 1048576).toFixed(1)} MB`)
+        }
+      }).catch(() => {})
       state.lastSyncAt = Date.now()
       // Record what each side looked like at this moment, so the next
       // comparison is an exact "did it change?" rather than a timestamp
@@ -1170,6 +1190,19 @@ export async function apply(ctx, config = {}) {
       logger.warn?.(`[conversation-sync] session migration failed: ${String(error?.message ?? error)}`)
     }
     void scanExternal(true)
+    // Versions before this one had no ceiling at all, so an existing install can
+    // already hold thousands of copies from a fast poll loop. Clean once at
+    // startup so the first thing the user sees is the reclaimed disk, not the
+    // result of waiting for the next sync.
+    void pruneBackups({
+      backupRoot: BACKUP_ROOT,
+      keep: settings.keepBackups,
+      maxAgeMs: settings.backupMaxAgeDays * 24 * 60 * 60 * 1000,
+    }).then(report => {
+      if (report.removed.length) {
+        logger.info?.(`[conversation-sync] pruned ${report.removed.length} old backup(s), ${(report.bytes / 1048576).toFixed(1)} MB`)
+      }
+    }).catch(() => {})
     return () => {
       // Pooled SSH connections outlive the request that opened them, so they
       // must be closed explicitly when the plugin is reloaded or removed.
