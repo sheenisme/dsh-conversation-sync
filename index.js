@@ -7,7 +7,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValidKeyRef, resolveExportCwd } from './lib/transports.js'
 import { createTransportPool, mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
-import { renderSessionLines, maxOrdinal, canonicalUuid, codexProviderFromConfig } from './lib/native.js'
+import { renderSessionLines, maxOrdinal, canonicalUuid } from './lib/native.js'
 
 /**
  * The UUID Codex (and TRAE) read back out of a rollout file name.
@@ -532,7 +532,12 @@ export async function apply(ctx, config = {}) {
       return delta.records.length
     }
 
-    const delta = await readJsonlDelta(transport, binding.externalPath, binding.kind, state.cursor)
+    // A binding with no DSH session yet is importing a file FRESH, so the rows
+    // our own export wrote into it must be read rather than skipped: they are
+    // the opening rounds of a conversation that went out and came back. Once
+    // the session exists the same rows are echoes and are dropped.
+    const freshSession = !binding.dshSessionIds?.length
+    const delta = await readJsonlDelta(transport, binding.externalPath, binding.kind, state.cursor, { freshSession })
     if (delta.absent) throw new Error(`source file not found: ${binding.externalPath}`)
     // A title written by an earlier export travels back with the conversation.
     const carried = delta.records.find(record => record.meta?.title)?.meta?.title
@@ -589,12 +594,6 @@ export async function apply(ctx, config = {}) {
     const previous = statBefore ? (await transport.read(binding.externalPath)).toString('utf8') : ''
     /** Highest ordinal already on disk, so an append never reuses a number. */
     let ordinalOffset = maxOrdinal(previous)
-    // A Codex rollout header must name a provider the picker lists by default,
-    // or the session cannot be seen at all (measured with `thread/list`: a
-    // declared-but-inactive provider is skipped). `openai` is the one name every
-    // install lists, so the header names it and the user's own switcher rewrites
-    // the field when they change provider. See codexProviderFromConfig.
-    const modelProvider = codexProviderFromConfig()
     // Gemini records the SHA-256 of the project root in every chat header.
     let projectHash
     if (binding.kind === 'gemini') {
@@ -654,7 +653,6 @@ export async function apply(ctx, config = {}) {
         // into the same file must not add another one.
         withHeader: !hadContent && !content,
         ordinalOffset,
-        modelProvider,
         projectHash,
         // Gemini stores the conversation as a full `$set` snapshot, so it needs
         // the bytes already on disk to rebuild the list it is about to replace.
