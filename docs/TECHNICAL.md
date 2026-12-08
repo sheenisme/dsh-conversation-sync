@@ -678,6 +678,29 @@ it when the sync created the session (`removeSessionDir`). Session logs are
 multi-frame zstd, so every reader here splits frames on the `28 b5 2f fd` magic —
 decompressing the whole file returns only the header frame.
 
+### The lock inode is the one thing a rollback must not touch
+
+`dsh-session-persistence-jsonl` holds a non-blocking `flock(2)` on
+`session.lock` for the life of every write handle, and a POSIX lock names an
+**inode**, not a path. An earlier build restored a session by deleting the live
+directory and copying the backup into a fresh one. That unlinks the locked
+inode: the resident DSH session keeps its flock on the orphan, the next writer
+creates a new `session.lock` and locks it successfully, and two writers share one
+log. DSH's own lease module names this as the one thing nothing in the harness
+does — "removing a live session's lock file therefore forfeits exclusion on
+POSIX".
+
+So the restore is now **in place**: the log is overwritten through its existing
+path, the lock file is never restored or removed, and the inode survives, which
+keeps DSH's exclusion intact. A resident session is refused outright by both
+`restoreSessionDir` and `removeSessionDir` (`ESESSIONRESIDENT`), because
+overwriting the log under a live writer is corrupting in a quieter way: the
+in-memory log keeps events the file no longer has. The user is told to close the
+session, which is the only way to make the file authoritative. Three unit tests
+in `test/dsh-migrate.test.js` pin this: the inode is unchanged across a restore,
+a removal refuses while the session is resident, and a refused restore leaves the
+live log byte-identical.
+
 `lib/dsh-migrate.js` uses the same frame handling to move sessions that older
 builds imported into per-machine workspaces: it copies the directory, rewrites
 the `cwd` in frame one (leaving every event frame byte-identical), removes the

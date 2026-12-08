@@ -169,3 +169,61 @@ async function exists(target) {
     return false
   }
 }
+
+// A live DSH session holds a flock on `session.lock`, and a POSIX lock names an
+// INODE rather than a path. Deleting the directory therefore unlinks the locked
+// inode while the lock stays held on the orphan, so the next writer locks a
+// fresh file and two writers share one log. These two tests pin the fix: the
+// restore must keep the lock inode, and a removal must refuse while a writer is
+// resident.
+test('restoreSessionDir(): the session lock inode survives a restore', async () => {
+  const home = await tempHome()
+  const backupRoot = path.join(home, 'backups')
+  const dir = path.join(home, 'sessions', '--slug--')
+  const target = await makeSession(dir, 'conversation-x', '/work')
+  const lock = path.join(target, 'session.lock')
+  await fs.writeFile(lock, '')
+  const lockInode = (await fs.stat(lock)).ino
+
+  const backup = await backupSessionDir({ dshHome: home, sessionId: 'conversation-x', backupRoot, label: 'bnd' })
+  const log = path.join(target, 'session.v4.jsonl.zstd')
+  await fs.writeFile(log, Buffer.concat([await fs.readFile(log), zlib.zstdCompressSync(Buffer.from('{"type":"turn/end"}\n'))]))
+
+  await restoreSessionDir({ dshHome: home, sessionId: 'conversation-x', backupPath: backup.backupPath })
+
+  assert.equal((await fs.stat(lock)).ino, lockInode, 'the lock file is the same inode, so the held flock still excludes')
+  assert.ok(await exists(path.join(target, 'session.v4.jsonl.zstd')), 'the log was restored in place')
+  await fs.rm(home, { recursive: true, force: true })
+})
+
+test('removeSessionDir(): refuses while a DSH session holds the lease', async () => {
+  const home = await tempHome()
+  await makeSession(path.join(home, 'sessions', '--a--'), 'conversation-x', '/a')
+  // A resident session is what DSH hands out for an open conversation; the store
+  // is the same object the plugin injects, so this is the real check.
+  const sessions = { get: id => (id === 'conversation-x' ? { log: [] } : undefined) }
+  await assert.rejects(
+    () => removeSessionDir({ dshHome: home, sessionId: 'conversation-x', sessions }),
+    /open in DSH/,
+  )
+  assert.equal((await findSessionDirs(home, 'conversation-x')).length, 1, 'the directory was left alone')
+  await fs.rm(home, { recursive: true, force: true })
+})
+
+test('restoreSessionDir(): refuses to overwrite the log of a live writer', async () => {
+  const home = await tempHome()
+  const backupRoot = path.join(home, 'backups')
+  const target = await makeSession(path.join(home, 'sessions', '--slug--'), 'conversation-x', '/work')
+  const backup = await backupSessionDir({ dshHome: home, sessionId: 'conversation-x', backupRoot, label: 'bnd' })
+  const log = path.join(target, 'session.v4.jsonl.zstd')
+  const appended = Buffer.concat([await fs.readFile(log), zlib.zstdCompressSync(Buffer.from('{"type":"turn/end"}\n'))])
+  await fs.writeFile(log, appended)
+
+  const sessions = { get: id => (id === 'conversation-x' ? { log: [] } : undefined) }
+  await assert.rejects(
+    () => restoreSessionDir({ dshHome: home, sessionId: 'conversation-x', backupPath: backup.backupPath, sessions }),
+    /close it before this rollback/,
+  )
+  assert.deepEqual(await fs.readFile(log), appended, 'the live log was not touched')
+  await fs.rm(home, { recursive: true, force: true })
+})

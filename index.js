@@ -783,7 +783,7 @@ export async function apply(ctx, config = {}) {
         return { id: binding.id, error: failure.reason, failure, direction, configured, comparison }
       }
 
-      rollback = new SyncRollback({ logger, dshHome: DSH_HOME })
+      rollback = new SyncRollback({ logger, dshHome: DSH_HOME, sessions: sessionStore })
       // BACKUP: the external file and the DSH session directory, both verified
       // readable before the first byte is written.
       snapshot = await rollback.begin({
