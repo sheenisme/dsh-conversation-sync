@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderSessionLines, codexProviderFromConfig } from '../lib/native.js'
+import { renderSessionLines } from '../lib/native.js'
 import { readJsonlDelta } from '../lib/adapters.js'
 import { buildEvents, messagesFromEvents } from '../lib/events.js'
 
@@ -303,17 +303,24 @@ test('kimi: our own lines round-trip through the parser', async () => {
   ])
 })
 
-test('codexProviderFromConfig(): the header sticks to a provider the picker lists', () => {
-  // Measured with `thread/list`: a rollout naming a declared-but-inactive
-  // provider ("custom" while Codex runs on "openai") is skipped from the default
-  // listing, and asking for it explicitly is the only way to see it. A session
-  // the tool cannot list is no export at all, so the header always names the one
-  // provider every Codex install lists. The config is still read for provenance.
-  assert.equal(codexProviderFromConfig('model = "auto"\nmodel_provider = "openai"\n'), 'openai')
-  assert.equal(codexProviderFromConfig('model_provider = "custom"\n[model_providers.custom]\n'), 'openai')
-  assert.equal(codexProviderFromConfig("model_provider = 'deepseek'"), 'openai')
-  assert.equal(codexProviderFromConfig(''), 'openai')
-  assert.equal(codexProviderFromConfig(undefined), 'openai')
+test('codex: the header names NO model provider, so resume works on any machine', () => {
+  // Measured on codex-cli 0.174.0-alpha.17 with `codex exec resume`: a header
+  // pinning a provider the machine does not use is refused outright -
+  //   config `model_provider = "custom"`, header `"openai"` ->
+  //   `Cannot change this thread's model provider from `openai` to `custom`
+  //    on resume.` (code -32600)
+  // The file travels between machines whose configs differ, so the only value
+  // that is correct everywhere is no value at all: Codex then uses the config
+  // of whoever opens the rollout. Provenance is in `originator`, not here.
+  for (const options of [{}, { modelProvider: 'custom' }, { modelProvider: 'openai' }]) {
+    const [header] = renderSessionLines('codex', [{ seq: 1, time: 1795000000000, role: 'user', text: 'hi' }], {
+      sessionId: '019f0000-8888-7aaa-8bbb-000000000001',
+      withHeader: true,
+      ...options,
+    }).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    assert.equal('model_provider' in header.payload, false, `a header must not pin a provider (${JSON.stringify(options)})`)
+    assert.equal(header.payload.originator, 'dsh-conversation-sync')
+  }
 })
 
 test('codex: the header names a provider Codex accepts and marks provenance separately', () => {
@@ -323,8 +330,8 @@ test('codex: the header names a provider Codex accepts and marks provenance sepa
     modelProvider: 'custom',
   }).split('\n').filter(Boolean).map(line => JSON.parse(line))
   assert.equal(header.payload.source, 'cli')
-  // A caller cannot force an unlistable provider through either.
-  assert.equal(header.payload.model_provider, 'openai')
+  // A caller cannot force a provider into the header at all.
+  assert.equal('model_provider' in header.payload, false)
   // Provenance lives in fields the picker ignores.
   assert.equal(header.payload.originator, 'dsh-conversation-sync')
   // `cli_version` is NOT provenance: the VSCode extension gates its own reading

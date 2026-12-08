@@ -69,8 +69,10 @@ OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活
 rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，不读它就等于漏掉大部分会话。
 
 Codex 在导出之后还需要一步：它的编辑器选择器从 `state_5.sqlite` 读会话列表，从不扫描
-rollout 目录，所以插件在写完之后会让 Codex 重新扫描一次。少了这一步，对话就在磁盘上、
-却不在选择器里。逐工具、逐字段的规则见 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
+rollout 目录；而所谓「重扫」的那次列表是每台机器只跑一次的迁移，补不上这张表。所以插件改让
+Codex 把这个 thread 读一遍（`thread/read`），它才会写下选择器要查的那一行，再用编辑器自己
+发的那份列表做收据。少了这一步，对话就在磁盘上、却不在选择器里。逐工具、逐字段的规则见
+[docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
 
 ## 安全性
 

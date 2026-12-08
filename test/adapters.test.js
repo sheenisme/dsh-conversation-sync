@@ -287,6 +287,32 @@ test('readJsonlDelta(): a file that is only our own export yields no records', a
   assert.deepEqual(delta.records, [])
 })
 
+test('readJsonlDelta(): a rollout that came BACK is read whole, not skipped as an echo', async () => {
+  // The four-step round trip: we exported two rounds into a rollout, the real
+  // codex binary continued it with three more, and the file returns to DSH as a
+  // NEW session. Its opening rows are ours - `session_meta`, the two questions,
+  // the two answers - and dropping them as echoes lost the whole beginning.
+  const { memoryTransport } = await import('./helpers.js')
+  const ours = [
+    { type: 'session_meta', payload: { id: 'b1c2d3e4-0000-4000-8000-000000000003' }, dshSyncId: 's:meta', dshTitle: 'Keep a codename' },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '请记住一个代号：海豚-77' }] }, dshSyncId: 's:1' },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已记住' }] }, dshSyncId: 's:2' },
+  ].map(o => JSON.stringify(o)).join('\n') + '\n'
+  const theirs = [
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '我们之前约定的代号是什么' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '海豚-77' }] } },
+  ].map(o => JSON.stringify(o)).join('\n') + '\n'
+  const transport = memoryTransport({ '/home/tester/r.jsonl': ours + theirs })
+
+  const fresh = await readJsonlDelta(transport, '/home/tester/r.jsonl', 'codex', undefined, { freshSession: true })
+  assert.deepEqual(fresh.records.map(r => r.text), ['请记住一个代号：海豚-77', '已记住', '我们之前约定的代号是什么', '海豚-77'])
+
+  // Once the session EXISTS the same rows are echoes: importing them again
+  // would duplicate a conversation DSH already has.
+  const echo = await readJsonlDelta(transport, '/home/tester/r.jsonl', 'codex', undefined, { freshSession: false })
+  assert.deepEqual(echo.records.map(r => r.text), ['我们之前约定的代号是什么', '海豚-77'])
+})
+
 // ------------------------------------------------------------------ Gemini CLI
 
 test('Gemini: a $set patch line replaces the list and expands every message', () => {

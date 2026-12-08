@@ -111,18 +111,30 @@ reason is not the file at all. The VSCode extension lists conversations with
 `thread/list` and sends **`useStateDbOnly: true`** on every call — it reads
 `~/.codex/state_5.sqlite` and never scans `sessions/`. Dropping a perfect rollout
 into `sessions/` therefore stays invisible until something creates a `threads`
-row keyed by that rollout's id. Codex backfills such a row in exactly two
-places: the *scanning* `thread/list` (no `useStateDbOnly`) and `thread/resume`.
-Neither the app-server startup nor the database-only listing backfills anything.
+row keyed by that rollout's id. Measured on 0.174.0-alpha.17, only
+**`thread/read {threadId}`** backfills such a row without side effects. Three
+other candidates do not, and each for its own reason:
 
-So the export triggers a scan itself. After writing the rollout the plugin finds
-the Codex binary the UI actually runs (the extension's own copy, before `PATH`,
-because a PATH install is often an older build with a different schema), pipes
-`initialize` + `thread/list` into `codex app-server` with `CODEX_HOME` set to the
-rollout's home, and looks for the thread id in the reply. Codex then derives
-`title`, `preview` and `history_mode` from the rollout on its own. No SQLite
-write is needed, and none is attempted — the remote host may not even have a
-`sqlite3` client.
+- app-server startup writes nothing;
+- the database-only listing the editor sends writes nothing;
+- the *scanning* `thread/list` (no `useStateDbOnly`) looks like it works and
+  does not: it derives a row on its very first run, flips `backfill_state` to
+  `complete`, and derives nothing ever again. It is a one-shot migration for
+  rollouts that predate the upgrade — it can never rescue a rollout exported
+  afterwards, which is every rollout this plugin writes. This is why an exporter
+  that "triggers a rescan" still leaves the conversation missing;
+- `thread/resume` writes a row but attaches a live writer, so it fails with
+  `already has an active writer` on any thread the editor has open.
+
+So the export asks Codex to read the thread. After writing the rollout the
+plugin finds the Codex binary the UI actually runs (the extension's own copy,
+before `PATH`, because a PATH install is often an older build with a different
+schema), pipes `initialize` + `thread/read` + the editor's own database-only
+`thread/list` into `codex app-server` with `CODEX_HOME` set to the rollout's
+home, and takes the listing as the receipt: the thread is in it or it is not.
+Codex derives `title`, `preview`, `history_mode` and `cli_version` from the
+rollout on its own. No SQLite write is needed, and none is attempted — the
+remote host may not even have a `sqlite3` client.
 
 **The header decides whether the conversation exists.** `session_meta` is not
 decoration; three of its fields change behaviour, measured against codex-cli
@@ -132,7 +144,8 @@ decoration; three of its fields change behaviour, measured against codex-cli
 | --- | --- | --- |
 | `payload.id`, `payload.session_id` | the UUID from the **file name** | `thread/resume` answers `no rollout found for thread id …`: Codex locates a rollout by its filename, not by the header |
 | `payload.history_mode` | `"paginated"` | `"legacy"` (also the column default) or an absent key drops **every assistant message**; a bogus value drops the whole turn |
-| `payload.model_provider` | `"openai"` | a provider the picker does not list by default is skipped, even one declared under `[model_providers]` |
+| `payload.model_provider` | **absent** | naming a provider the machine does not use makes `thread/resume` fail with `Cannot change this thread's model provider from \`openai\` to \`custom\` on resume` (code `-32600`). The file travels between machines with different configs, so the only correct value is none: Codex then uses the config of whoever opens it |
+| `payload.cwd`, `payload.runtime_workspace_roots` | the target machine's directory | a header without `cwd` is rejected with `thread-store internal error: … does not start with session metadata` (code `-32603`), which names the wrong field and sends you looking at the line shape |
 | `payload.cli_version` | `"0.150.0-alpha.9"` | a version below the extension's `threadTimeline` gate (or the `0.0.0` sentinel) makes `canonicalVoiceHistory` false, and the thread opens with **no history at all** |
 
 `source: "cli"` and `originator` are provenance only. `cli_version` is **not**:
@@ -192,7 +205,7 @@ picks them up.
 appends:
 
 ```
-{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<uuid from the file name>","session_id":"<same>","cwd":"…","history_mode":"paginated","model_provider":"openai","originator":"dsh-conversation-sync", …}}
+{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<uuid from the file name>","session_id":"<same>","cwd":"…","history_mode":"paginated","cwd":"…","runtime_workspace_roots":["…"],"originator":"dsh-conversation-sync", …}}
 {"timestamp":"…","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"<uuid>","root_turn_id":"<uuid>", …}}
 {"timestamp":"…","ordinal":3,"type":"turn_context","payload":{"turn_id":"<uuid>","root_turn_id":"<uuid>","cwd":"…", …}}
 {"timestamp":"…","ordinal":4,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}

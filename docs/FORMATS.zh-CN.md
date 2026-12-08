@@ -79,15 +79,25 @@
 **能不能被列出来。** rollout 文件不等于选择器里的一个会话，而且原因根本不在文件里。
 VSCode 扩展列会话时调用 `thread/list`，每次请求都带 **`useStateDbOnly: true`** ——
 它读的是 `~/.codex/state_5.sqlite`，从不扫描 `sessions/`。所以把一个完美的 rollout 丢进
-`sessions/` 里，在有人以该 rollout 的 id 建出一行 `threads` 之前，它一直是不可见的。Codex
-只在两处会补建这一行：**扫描式**的 `thread/list`（不带 `useStateDbOnly`）和 `thread/resume`。
-app-server 启动不会补，只读数据库的列表也不会补。
+`sessions/` 里，在有人以该 rollout 的 id 建出一行 `threads` 之前，它一直是不可见的。在
+0.174.0-alpha.17 上实测，只有 **`thread/read {threadId}`** 能在没有副作用的前提下补建这一行。
+另外三个候选都不行，而且各有各的原因：
 
-所以导出会自己触发一次扫描。写完 rollout 之后，插件会去找界面真正在用的 Codex 可执行文件
-（扩展自带的那份优先于 `PATH`，因为 PATH 上装的常常是 schema 不同的旧版本），把 `initialize`
-加 `thread/list` 通过管道喂给 `codex app-server`（`CODEX_HOME` 指向该 rollout 所在的 home），
-再在回复里找这个 thread id。`title`、`preview`、`history_mode` 由 Codex 自己从 rollout 推导。
-不需要写 SQLite，代码里也没有去写 —— 远端机器上甚至可能没有 `sqlite3` 客户端。
+- app-server 启动什么都不写；
+- 编辑器发的「只读数据库」列表什么都不写；
+- **扫描式**的 `thread/list`（不带 `useStateDbOnly`）看着像能用，其实不能：它只在第一次运行
+  时推出一行，同时把 `backfill_state` 置成 `complete`，此后永远不再推导。它是给升级前就已存在
+  的 rollout 用的一次性迁移，救不了之后写出的 rollout —— 而本插件写的每一个都属于后者。这也
+  就是「导出时触发了一次重扫」却依然看不到会话的原因；
+- `thread/resume` 能写行，但会挂上一个活的 writer，对编辑器已经打开的 thread 直接报
+  `already has an active writer`。
+
+所以导出改成请 Codex 去读这个 thread。写完 rollout 之后，插件会去找界面真正在用的 Codex 可执行
+文件（扩展自带的那份优先于 `PATH`，因为 PATH 上装的常常是 schema 不同的旧版本），把 `initialize`、
+`thread/read` 以及编辑器自己那个「只读数据库」的 `thread/list` 通过管道喂给 `codex app-server`
+（`CODEX_HOME` 指向该 rollout 所在的 home），并以那份列表作为收据：在里面就是成功，不在就是失败。
+`title`、`preview`、`history_mode`、`cli_version` 由 Codex 自己从 rollout 推导。不需要写 SQLite，
+代码里也没有去写 —— 远端机器上甚至可能没有 `sqlite3` 客户端。
 
 **头部决定这个会话存不存在。** `session_meta` 不是装饰；其中三个字段会改变行为，均在
 codex-cli 0.173/0.174 上实测：
@@ -96,7 +106,8 @@ codex-cli 0.173/0.174 上实测：
 | --- | --- | --- |
 | `payload.id`、`payload.session_id` | **文件名**里的那个 UUID | `thread/resume` 报 `no rollout found for thread id …`：Codex 按文件名定位 rollout，不看头部 |
 | `payload.history_mode` | `"paginated"` | `"legacy"`（也是建表默认值）或该键缺失会**丢掉每一条助手消息**；写成无效值会整个轮次消失 |
-| `payload.model_provider` | `"openai"` | 选择器默认不列的 provider 会被跳过，哪怕已在 `[model_providers]` 里声明 |
+| `payload.model_provider` | **不写** | 写一个目标机不用的 provider，`thread/resume` 会直接失败：`Cannot change this thread's model provider from \`openai\` to \`custom\` on resume`（`-32600`）。文件会在配置各异的机器之间流动，唯一处处正确的取值就是不写 —— 让打开它的机器用自己的配置 |
+| `payload.cwd`、`payload.runtime_workspace_roots` | 目标机上的目录 | 缺 `cwd` 的头会被 `thread-store internal error: … does not start with session metadata`（`-32603`）拒绝 —— 这个报错点名的是错的字段，会让人去查首行形状 |
 | `payload.cli_version` | `"0.150.0-alpha.9"` | 低于扩展的 `threadTimeline` 门槛（或写成 `0.0.0` 哨兵值）会让 `canonicalVoiceHistory` 变成 false，会话打开后**完全没有历史** |
 
 `source: "cli"` 以及 `originator` 只是出处标记。`cli_version` **不是**：扩展会拿它去比对一张
@@ -143,7 +154,7 @@ codex-cli 0.173/0.174 上实测：
 **写出。** rollout 需要头部，且 `ordinal` 在追加时要继续递增：
 
 ```
-{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<文件名里的 uuid>","session_id":"<同一个>","cwd":"…","history_mode":"paginated","model_provider":"openai","originator":"dsh-conversation-sync", …}}
+{"timestamp":"…","ordinal":1,"type":"session_meta","payload":{"id":"<文件名里的 uuid>","session_id":"<同一个>","cwd":"…","history_mode":"paginated","cwd":"…","runtime_workspace_roots":["…"],"originator":"dsh-conversation-sync", …}}
 {"timestamp":"…","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"<uuid>","root_turn_id":"<uuid>", …}}
 {"timestamp":"…","ordinal":3,"type":"turn_context","payload":{"turn_id":"<uuid>","root_turn_id":"<uuid>","cwd":"…", …}}
 {"timestamp":"…","ordinal":4,"type":"response_item","payload":{"type":"message","id":"…","role":"user","content":[{"type":"input_text","text":"…"}]}}
