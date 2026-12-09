@@ -680,11 +680,11 @@ export async function apply(ctx, config = {}) {
     const next = previous + content
     await transport.write(binding.externalPath, next)
     // Codex does not list rollout files: its picker queries `state_5.sqlite`
-    // and only a `threads` row makes a conversation visible there. A rollout
-    // dropped into `sessions/` therefore stays invisible until the tool scans,
-    // and the scan is the only writer that derives the row's title, preview and
-    // history mode from the file itself. Without this, an export "succeeds" and
-    // the user sees nothing in the tool — the exact complaint this fixes.
+    // and needs both a `threads` row and a turn projection before a conversation
+    // is visible AND openable. A rollout dropped into `sessions/` therefore
+    // stays invisible until something resumes it, and only `thread/resume`
+    // writes the projection. Without this, an export "succeeds" and the user
+    // sees nothing in the tool — the exact complaint this fixes.
     if (binding.kind === 'codex') {
       const posix = machine?.kind === 'ssh'
       await triggerCodexBackfill({

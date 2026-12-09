@@ -70,8 +70,10 @@ rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，�
 
 Codex 在导出之后还需要一步：它的编辑器选择器从 `state_5.sqlite` 读会话列表，从不扫描
 rollout 目录；而所谓「重扫」的那次列表是每台机器只跑一次的迁移，补不上这张表。所以插件改让
-Codex 把这个 thread 读一遍（`thread/read`），它才会写下选择器要查的那一行，再用编辑器自己
-发的那份列表做收据。少了这一步，对话就在磁盘上、却不在选择器里。逐工具、逐字段的规则见
+Codex 把这个 thread resume 一遍（`thread/resume`），它才会写下选择器要查的那一行、以及对话
+面板要读的轮次投影，再用编辑器自己发的那份列表做收据。resume 会点名目标机自己的
+`model_provider`，因为 provider 与那台机器当前激活值不一致的行，在选择器里等同缺席。少了这一步，
+对话就在磁盘上、却不在选择器里。逐工具、逐字段的规则见
 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
 
 ## 安全性

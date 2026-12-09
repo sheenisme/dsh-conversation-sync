@@ -83,10 +83,13 @@ rollouts (`.jsonl.zst`) are read as-is — Codex packs older sessions in place.
 Codex needs one extra step after an export: its editor picker lists sessions
 from `state_5.sqlite` and never scans the rollout directory, and the "rescan"
 listing does not fill that table — it is a one-shot migration that runs once per
-install. So the plugin has Codex read the thread back (`thread/read`), which
-writes the row the picker queries, and confirms with the same listing the editor
-sends. Without that the conversation is on disk but not in the picker. The exact
-rules, per tool and per field, are in [docs/FORMATS.md](docs/FORMATS.md).
+install. So the plugin has Codex resume the thread (`thread/resume`), which
+writes both the row the picker queries and the turn projection the transcript
+pane reads, and confirms with the same listing the editor sends. The resume
+names the target machine's own `model_provider`, because a row whose provider
+is not the one that machine has active is listed as absent. Without this step
+the conversation is on disk but not in the picker. The exact rules, per tool and
+per field, are in [docs/FORMATS.md](docs/FORMATS.md).
 
 ## Safety
 

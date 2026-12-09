@@ -107,34 +107,51 @@ A rollout that was compacted keeps only `session_meta`, an encrypted
 `compaction` row and `thread_settings_applied` — three lines, no conversation.
 
 **Getting listed.** A rollout file is not a session in the picker, and the
-reason is not the file at all. The VSCode extension lists conversations with
-`thread/list` and sends **`useStateDbOnly: true`** on every call — it reads
+reason is not the file at all. The VSCode extension lists conversations from
 `~/.codex/state_5.sqlite` and never scans `sessions/`. Dropping a perfect rollout
 into `sessions/` therefore stays invisible until something creates a `threads`
-row keyed by that rollout's id. Measured on 0.174.0-alpha.17, only
-**`thread/read {threadId}`** backfills such a row without side effects. Three
-other candidates do not, and each for its own reason:
+row keyed by that rollout's id **and** a projection of its turns. Measured on
+0.174.0-alpha.17 against one rollout with one user and one assistant message,
+counting `thread_history_1.sqlite` after each call:
 
-- app-server startup writes nothing;
-- the database-only listing the editor sends writes nothing;
-- the *scanning* `thread/list` (no `useStateDbOnly`) looks like it works and
-  does not: it derives a row on its very first run, flips `backfill_state` to
-  `complete`, and derives nothing ever again. It is a one-shot migration for
-  rollouts that predate the upgrade — it can never rescue a rollout exported
-  afterwards, which is every rollout this plugin writes. This is why an exporter
-  that "triggers a rescan" still leaves the conversation missing;
-- `thread/resume` writes a row but attaches a live writer, so it fails with
-  `already has an active writer` on any thread the editor has open.
+| Call | `threads` row | `thread_turns` / `thread_items` |
+| --- | --- | --- |
+| app-server start-up | no | 0 / 0 |
+| `thread/list` (database-only, what the editor sends) | no | 0 / 0 |
+| `thread/list` (scanning, no `useStateDbOnly`) | first run only | 0 / 0 |
+| `thread/read {threadId}` | **yes** | 0 / 0 |
+| `thread/resume {threadId, modelProvider}` | **yes** | **1 / 2** |
 
-So the export asks Codex to read the thread. After writing the rollout the
-plugin finds the Codex binary the UI actually runs (the extension's own copy,
-before `PATH`, because a PATH install is often an older build with a different
-schema), pipes `initialize` + `thread/read` + the editor's own database-only
-`thread/list` into `codex app-server` with `CODEX_HOME` set to the rollout's
-home, and takes the listing as the receipt: the thread is in it or it is not.
-Codex derives `title`, `preview`, `history_mode` and `cli_version` from the
-rollout on its own. No SQLite write is needed, and none is attempted — the
-remote host may not even have a `sqlite3` client.
+Two of those rows are traps. `thread/read` looks like the answer — it writes the
+row, so the picker lists the thread — but it never writes the projection, and a
+thread with a row and no projection **opens as an empty conversation**. The
+scanning listing looks like the other answer and is worse: it derives a row on
+its very first run, flips `backfill_state` to `complete`, and derives nothing
+ever again, so an exporter that "triggers a rescan" rescues rollouts that
+predate the upgrade and none that it writes itself.
+
+Only `thread/resume` writes both. It is safe on a rollout this plugin just
+wrote, because the writer lock it takes conflicts only with a thread the editor
+already has open — and such a thread is already visible, so the refusal costs
+nothing. The projection it writes is persistent: measured across two processes,
+it is still there after the resuming one exits.
+
+`resume` has one requirement `read` did not have: the call must name a
+`modelProvider`, or it fails with `-32600 modelProviderNotConfigured`, and the
+value has to be the **target machine's own** active provider — see the provider
+row below. So the export reads `model_provider` out of the `config.toml` beside
+the rollout it is writing into, passes it on the call, and falls back to
+`openai` (Codex's own default) when the config is silent.
+
+So the export resumes the thread. After writing the rollout the plugin finds the
+Codex binary the UI actually runs (the extension's own copy, before `PATH`,
+because a PATH install is often an older build with a different schema), pipes
+`initialize` + `thread/resume` + the editor's own database-only `thread/list`
+into `codex app-server` with `CODEX_HOME` set to the rollout's home, and takes
+the listing as the receipt: the thread is in it or it is not. Codex derives
+`title`, `preview`, `history_mode` and `cli_version` from the rollout on its
+own. No SQLite write is needed, and none is attempted — the remote host may not
+even have a `sqlite3` client.
 
 **The header decides whether the conversation exists.** `session_meta` is not
 decoration; three of its fields change behaviour, measured against codex-cli
@@ -144,7 +161,7 @@ decoration; three of its fields change behaviour, measured against codex-cli
 | --- | --- | --- |
 | `payload.id`, `payload.session_id` | the UUID from the **file name** | `thread/resume` answers `no rollout found for thread id …`: Codex locates a rollout by its filename, not by the header |
 | `payload.history_mode` | `"paginated"` | `"legacy"` (also the column default) or an absent key drops **every assistant message**; a bogus value drops the whole turn |
-| `payload.model_provider` | **absent** | naming a provider the machine does not use makes `thread/resume` fail with `Cannot change this thread's model provider from \`openai\` to \`custom\` on resume` (code `-32600`). The file travels between machines with different configs, so the only correct value is none: Codex then uses the config of whoever opens it |
+| `payload.model_provider` | **absent** | naming a provider the machine does not use makes `thread/resume` fail with `Cannot change this thread's model provider from \`openai\` to \`custom\` on resume` (code `-32600`). The file travels between machines with different configs, so the only correct value is none: Codex then uses the config of whoever opens it. **This is also the picker's one real filter** — see below |
 | `payload.cwd`, `payload.runtime_workspace_roots` | the target machine's directory | a header without `cwd` is rejected with `thread-store internal error: … does not start with session metadata` (code `-32603`), which names the wrong field and sends you looking at the line shape |
 | `payload.cli_version` | `"0.150.0-alpha.9"` | a version below the extension's `threadTimeline` gate (or the `0.0.0` sentinel) makes `canonicalVoiceHistory` false, and the thread opens with **no history at all** |
 
@@ -158,6 +175,34 @@ actually emits, not the newest one it can name: claiming a higher version turns
 on later features (turn lineage, tool-output retention, attachments) whose
 records are not written, and that failure is silent. The title the picker shows
 comes from the first user message, not from `dshTitle`.
+
+**The picker's only filter is the provider.** The extension compares
+`threads.model_provider` against the provider its own `config.toml` has active
+and drops every row that does not match. Measured on one real rollout, changing
+only that column: `custom` (the machine's active provider) → listed, 30 rows;
+`openai` → absent, 29 rows; `codex-deepseek` (defined in `config.toml` but not
+active) → absent; `nonexistent-xyz` → absent. Switching `config.toml` instead
+moved the answer with it. Nothing else was ever the filter: `source`,
+`originator`, `threadSource`, `name`, `gitInfo` and `project_id` were each
+cleared or faked in turn without changing the result, and `creator_user_id`
+does not appear anywhere in the extension bundle.
+
+Two consequences for a writer:
+
+- a rollout that pins `model_provider` in its header is hidden on every machine
+  whose config differs, which is why the header must not carry one; and
+- `thread/resume` writes the row's `model_provider` from its **call parameter**,
+  not from the header, so the parameter is what decides visibility. Passing a
+  provider the machine does not have active produces a row that exists and is
+  still invisible.
+
+The failure mode when the two disagree is worth knowing, because the row looks
+correct: `header openai` + `resume openai` → `ok`, row `openai`, **absent** on a
+`custom` machine; `header openai` + `resume custom` → `-32600`, row `custom`,
+listed but unopenable; `header none` + `resume custom` → `ok`, row `custom`,
+listed. Only the third case is right, and it is why the exporter clears a
+legacy header pin before resuming: with the pin gone, the first case collapses
+into the third.
 
 **The list is fetched once.** The picker asks for conversations when the window
 loads and on a few explicit actions; there is no timer, and `chatgpt.openSidebar`

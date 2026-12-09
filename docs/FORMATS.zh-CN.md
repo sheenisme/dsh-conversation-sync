@@ -77,27 +77,39 @@
 调用与输出是两行，靠 `call_id` 关联；`id` 是消息 id，绝不能拿来当关联键。`event_msg`（`task_started`、`thread_settings_applied`、`item_completed`）是界面事件，不是对话。被压缩过的 rollout 只剩 `session_meta`、一行加密的 `compaction` 和 `thread_settings_applied` —— 三行，没有对话。
 
 **能不能被列出来。** rollout 文件不等于选择器里的一个会话，而且原因根本不在文件里。
-VSCode 扩展列会话时调用 `thread/list`，每次请求都带 **`useStateDbOnly: true`** ——
-它读的是 `~/.codex/state_5.sqlite`，从不扫描 `sessions/`。所以把一个完美的 rollout 丢进
-`sessions/` 里，在有人以该 rollout 的 id 建出一行 `threads` 之前，它一直是不可见的。在
-0.174.0-alpha.17 上实测，只有 **`thread/read {threadId}`** 能在没有副作用的前提下补建这一行。
-另外三个候选都不行，而且各有各的原因：
+VSCode 扩展的会话列表读的是 `~/.codex/state_5.sqlite`，从不扫描 `sessions/`。所以把一个完美的
+rollout 丢进 `sessions/` 里，在有人以该 rollout 的 id 建出一行 `threads`、**并且**把它的轮次
+投影进去之前，它一直是不可见的。在 0.174.0-alpha.17 上，用一个「一句用户 + 一句助手」的
+rollout 逐次实测，每次都去数 `thread_history_1.sqlite`：
 
-- app-server 启动什么都不写；
-- 编辑器发的「只读数据库」列表什么都不写；
-- **扫描式**的 `thread/list`（不带 `useStateDbOnly`）看着像能用，其实不能：它只在第一次运行
-  时推出一行，同时把 `backfill_state` 置成 `complete`，此后永远不再推导。它是给升级前就已存在
-  的 rollout 用的一次性迁移，救不了之后写出的 rollout —— 而本插件写的每一个都属于后者。这也
-  就是「导出时触发了一次重扫」却依然看不到会话的原因；
-- `thread/resume` 能写行，但会挂上一个活的 writer，对编辑器已经打开的 thread 直接报
-  `already has an active writer`。
+| 调用 | `threads` 行 | `thread_turns` / `thread_items` |
+| --- | --- | --- |
+| app-server 启动 | 无 | 0 / 0 |
+| `thread/list`（只读数据库，编辑器发的那种） | 无 | 0 / 0 |
+| `thread/list`（扫描式，不带 `useStateDbOnly`） | 仅第一次 | 0 / 0 |
+| `thread/read {threadId}` | **有** | 0 / 0 |
+| `thread/resume {threadId, modelProvider}` | **有** | **1 / 2** |
 
-所以导出改成请 Codex 去读这个 thread。写完 rollout 之后，插件会去找界面真正在用的 Codex 可执行
-文件（扩展自带的那份优先于 `PATH`，因为 PATH 上装的常常是 schema 不同的旧版本），把 `initialize`、
-`thread/read` 以及编辑器自己那个「只读数据库」的 `thread/list` 通过管道喂给 `codex app-server`
-（`CODEX_HOME` 指向该 rollout 所在的 home），并以那份列表作为收据：在里面就是成功，不在就是失败。
-`title`、`preview`、`history_mode`、`cli_version` 由 Codex 自己从 rollout 推导。不需要写 SQLite，
-代码里也没有去写 —— 远端机器上甚至可能没有 `sqlite3` 客户端。
+其中两行是陷阱。`thread/read` 看着就是答案 —— 它写了行，选择器也列出来了 —— 但它从不写投影，
+而「有行、没投影」的会话**点开是空的**。扫描式的列表看着像另一个答案，其实更糟：它只在第一次
+运行时推出一行，同时把 `backfill_state` 置成 `complete`，此后永远不再推导，所以「导出时触发
+一次重扫」只救得了升级前就存在的 rollout，救不了它自己写出的任何一个。
+
+只有 `thread/resume` 两样都写。对本插件刚写出的 rollout 它是安全的：它要的 writer 锁只会跟
+编辑器已经打开的 thread 冲突，而那种 thread 本来就已可见，被拒也不损失什么。它写的投影是持久的
+—— 跨两个进程实测过，恢复的那个进程退出之后投影仍在。
+
+`resume` 比 `read` 多一个硬要求：调用里必须点名 `modelProvider`，否则报
+`-32600 modelProviderNotConfigured`；而且这个值必须是**目标机自己**当前激活的 provider ——
+见下面 provider 那一行。所以导出时会从 rollout 落地的那个 home 旁边的 `config.toml` 里读出
+`model_provider` 传给调用，配置里没写就退回 `openai`（Codex 自己的默认值）。
+
+所以导出改成让 Codex 去 resume 这个 thread。写完 rollout 之后，插件会去找界面真正在用的 Codex
+可执行文件（扩展自带的那份优先于 `PATH`，因为 PATH 上装的常常是 schema 不同的旧版本），把
+`initialize`、`thread/resume` 以及编辑器自己那个「只读数据库」的 `thread/list` 通过管道喂给
+`codex app-server`（`CODEX_HOME` 指向该 rollout 所在的 home），并以那份列表作为收据：在里面
+就是成功，不在就是失败。`title`、`preview`、`history_mode`、`cli_version` 由 Codex 自己从
+rollout 推导。不需要写 SQLite，代码里也没有去写 —— 远端机器上甚至可能没有 `sqlite3` 客户端。
 
 **头部决定这个会话存不存在。** `session_meta` 不是装饰；其中三个字段会改变行为，均在
 codex-cli 0.173/0.174 上实测：
@@ -106,7 +118,7 @@ codex-cli 0.173/0.174 上实测：
 | --- | --- | --- |
 | `payload.id`、`payload.session_id` | **文件名**里的那个 UUID | `thread/resume` 报 `no rollout found for thread id …`：Codex 按文件名定位 rollout，不看头部 |
 | `payload.history_mode` | `"paginated"` | `"legacy"`（也是建表默认值）或该键缺失会**丢掉每一条助手消息**；写成无效值会整个轮次消失 |
-| `payload.model_provider` | **不写** | 写一个目标机不用的 provider，`thread/resume` 会直接失败：`Cannot change this thread's model provider from \`openai\` to \`custom\` on resume`（`-32600`）。文件会在配置各异的机器之间流动，唯一处处正确的取值就是不写 —— 让打开它的机器用自己的配置 |
+| `payload.model_provider` | **不写** | 写一个目标机不用的 provider，`thread/resume` 会直接失败：`Cannot change this thread's model provider from \`openai\` to \`custom\` on resume`（`-32600`）。文件会在配置各异的机器之间流动，唯一处处正确的取值就是不写 —— 让打开它的机器用自己的配置。**这也正是选择器唯一真正的过滤器**，见下 |
 | `payload.cwd`、`payload.runtime_workspace_roots` | 目标机上的目录 | 缺 `cwd` 的头会被 `thread-store internal error: … does not start with session metadata`（`-32603`）拒绝 —— 这个报错点名的是错的字段，会让人去查首行形状 |
 | `payload.cli_version` | `"0.150.0-alpha.9"` | 低于扩展的 `threadTimeline` 门槛（或写成 `0.0.0` 哨兵值）会让 `canonicalVoiceHistory` 变成 false，会话打开后**完全没有历史** |
 
@@ -117,6 +129,27 @@ codex-cli 0.173/0.174 上实测：
 **真正写出**的那些功能所需的最低版本，而不是它能叫出的最新版本：声明得更高会打开后续功能
 （轮次血缘、工具输出保留、附件），而那些记录我们并没有写，且这种失败是静默的。选择器显示的
 标题来自第一句用户发言，而不是我们的 `dshTitle`。
+
+**选择器唯一真正的过滤器是 provider。** 扩展会把 `threads.model_provider` 和它自己
+`config.toml` 里当前激活的 provider 相比，不一致的行直接丢掉。用一条真实 rollout 只改这一列
+实测：`custom`（该机激活值）→ 列出，共 30 行；`openai` → 缺席，29 行；`codex-deepseek`
+（`config.toml` 里定义了但没激活）→ 缺席；`nonexistent-xyz` → 缺席。反过来改 `config.toml`，
+答案跟着一起变。别的字段从来都不是过滤器：`source`、`originator`、`threadSource`、`name`、
+`gitInfo`、`project_id` 都逐一被清空或伪造过，结果不变；`creator_user_id` 在扩展 bundle 里
+一次都没出现。
+
+对写入器有两条推论：
+
+- 头部钉了 `model_provider` 的 rollout，在任何配置不同的机器上都是隐藏的 —— 这就是头部不能带
+  它的原因；
+- `thread/resume` 是把 **调用参数** 写进行的 `model_provider`，不是头部，所以参数才决定可见性。
+  传一个该机没有激活的 provider，得到的是一行存在、却依然看不见的记录。
+
+两者不一致时的失败形态值得记住，因为那一行看上去是对的：`头部 openai` + `resume openai` →
+`ok`、行 `openai`、在 `custom` 机器上**缺席**；`头部 openai` + `resume custom` → `-32600`、
+行 `custom`、列出来了但打不开；`头部 none` + `resume custom` → `ok`、行 `custom`、列出。
+只有第三种是对的，这也正是导出器要在 resume 之前清掉旧头部里的钉子的原因：钉子一去，第一种就
+退化成第三种。
 
 **列表只取一次。** 选择器在窗口加载时以及少数几个显式动作里才会请求会话列表；它没有定时器，
 `chatgpt.openSidebar` 也只是聚焦那个视图。所以 VSCode 运行期间导出的会话，要等窗口重载之后
