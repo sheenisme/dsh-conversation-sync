@@ -1020,6 +1020,10 @@ export async function apply(ctx, config = {}) {
       // Kept open between ticks: a scan should not pay for a fresh SSH
       // handshake every 30 seconds.
       const result = await withPooledTransport(machine, undefined, transport => scanMachine(machine, { transport }))
+      // The scan reports a dead link as an error rather than throwing, so the
+      // pool never saw it and kept handing the same broken transport to every
+      // later tick. Drop it here so the next scan dials afresh.
+      if (result.transportFailed) discardTransport(machine)
       return { machineId: machine.id, sessions: result.sessions, errors: result.errors }
     } catch (error) {
       const message = String(error?.message ?? error)

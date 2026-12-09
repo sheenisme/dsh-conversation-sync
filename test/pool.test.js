@@ -154,3 +154,34 @@ test('mapLimit(): rejects a limit that would silently skip the work', async () =
   await assert.rejects(() => mapLimit([1], 0, async () => 1), /positive limit/)
   await assert.rejects(() => mapLimit([1], Number.NaN, async () => 1), /positive limit/)
 })
+
+test('pool: a result that reports a link failure drops the transport', async () => {
+  // Regression: a scan returns its errors instead of throwing, so the pool's
+  // catch never ran and the dead transport stayed cached. Every later tick then
+  // reused it and replayed one stale "Network is unreachable" forever.
+  const created = []
+  const pool = createTransportPool({
+    create: async machine => {
+      const transport = fakeTransport(machine.kind)
+      created.push(transport)
+      return transport
+    },
+  })
+  const machine = fakeMachine('ssh:flappy')
+  const dead = await pool.run(machine, undefined, () => ({ errors: ['Network is unreachable'], transportFailed: true }))
+  assert.equal(dead.transportFailed, true)
+  assert.equal(created[0].closed, true, 'the dead transport must be closed')
+  assert.equal(pool.size, 0, 'and forgotten')
+  // The next attempt must dial again rather than replay the cached failure.
+  await pool.run(machine, undefined, () => ({ errors: [], transportFailed: false }))
+  assert.equal(created.length, 2)
+})
+
+test('pool: an ordinary error in the result keeps the transport', async () => {
+  // A permission problem on one file says nothing about the connection; a
+  // needless reconnect per scan would be the cost of treating it as one.
+  const pool = createTransportPool({ create: async machine => fakeTransport(machine.kind) })
+  const machine = fakeMachine('ssh:fine')
+  await pool.run(machine, undefined, () => ({ errors: ['permission denied'], transportFailed: false }))
+  assert.equal(pool.size, 1)
+})

@@ -680,3 +680,49 @@ test('scanMachine(): a header longer than the head window still yields thread_so
   assert.equal(sessions[0].title, 'a real question')
   assert.ok(calls.read >= 1, 'the truncated first line must be finished with a read, not guessed at')
 })
+
+test('scanMachine(): a dead link is flagged so the caller can drop the transport', async () => {
+  // Regression: an unreachable host was reported as an ordinary error, which
+  // meant the pool never learned the transport was dead. It then handed the same
+  // poisoned socket to every later scan, so the panel showed one stale
+  // "Network is unreachable" until the plugin was reloaded — even after the
+  // network came back.
+  const transport = memoryTransport({}, { home: undefined })
+  const unreachable = new Error('ssh: connect to host 10.123.68.211 port 90: Network is unreachable')
+  unreachable.code = 'ENETUNREACH'
+  transport.home = async () => { throw unreachable }
+  const result = await scanMachine({ id: 'ssh:offline' }, { transport })
+  assert.equal(result.transportFailed, true)
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /Network is unreachable/)
+})
+
+test('scanMachine(): an ordinary unreadable path is not a transport failure', async () => {
+  // The flag must stay precise: a permission problem on one directory says
+  // nothing about the connection, and dropping the transport for it would make
+  // every scan pay for a needless handshake.
+  const transport = memoryTransport({ '/home/x/.claude/projects/a.jsonl': '' }, { home: '/home/x' })
+  const denied = new Error('permission denied')
+  denied.code = 'EACCES'
+  transport.findFiles = async dir => {
+    if (dir.includes('.codex')) throw denied
+    return []
+  }
+  const result = await scanMachine({ id: 'ssh:partial' }, { transport })
+  assert.equal(result.transportFailed, false)
+  assert.ok(result.errors.some(e => /permission denied/.test(e)))
+})
+
+test('scanMachine(): a link that dies mid-scan stops probing the remaining roots', async () => {
+  const transport = memoryTransport({}, { home: '/home/x' })
+  let calls = 0
+  transport.findFiles = async () => {
+    calls++
+    const error = new Error('ssh: connect to host 10.0.0.9 port 22: Network is unreachable')
+    error.code = 'ENETUNREACH'
+    throw error
+  }
+  const result = await scanMachine({ id: 'ssh:died' }, { transport })
+  assert.equal(result.transportFailed, true)
+  assert.equal(calls, 1, 'the first dead root must end the scan')
+})

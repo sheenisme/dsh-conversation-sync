@@ -233,3 +233,42 @@ test('findFiles(): the whole tree in one round trip, depth-limited', async () =>
     assert.equal(await transport.findFiles(path.join(remote, 'missing'), 3, '.jsonl'), undefined)
   })
 })
+
+test('OpenSshTransport: a remembered failure expires instead of poisoning the transport', async () => {
+  // Regression: one network blip stored the error forever, so every later scan
+  // replayed the same stale message until the plugin was reloaded. The memory
+  // must be short enough to heal on the next scan.
+  const transport = new OpenSshTransport({ host: '127.0.0.1', port: 1, username: 'nobody' })
+  const refused = new Error('ssh: connect to host 10.0.0.9 port 22: Network is unreachable')
+  refused.code = 'ENETUNREACH'
+  transport._rememberFatal(refused)
+  assert.equal(transport.fatal, true)
+  // Pretend the fault happened longer ago than its TTL.
+  transport._fatalAt = Date.now() - (transport._fatalTtlMs + 1)
+  assert.equal(transport.fatal, false)
+  // And the stale error is not thrown at the next command.
+  assert.doesNotThrow(() => transport._throwRememberedFatal())
+  transport.close()
+})
+
+test('OpenSshTransport: a successful command clears the remembered failure', async () => {
+  await withStubSsh(async () => {
+    const transport = new OpenSshTransport({ host: 'h' })
+    const blip = new Error('ssh: connect to host h port 22: Network is unreachable')
+    blip.code = 'ENETUNREACH'
+    transport._rememberFatal(blip)
+    transport._fatalAt = 0 // already stale, so the next call is allowed through
+    transport._home = '/tmp'
+    await transport._exec('printf ok')
+    assert.equal(transport.fatal, false)
+    transport.close()
+  })
+})
+
+test('classifySshFailure: a missing route is its own code, not the generic fallback', () => {
+  // "Network is unreachable" is the failure a laptop sees when the VPN drops.
+  // As ESSH it inherited the widest retry behaviour; as ENETUNREACH it can be
+  // retried on a short timer.
+  assert.equal(classifySshFailure('ssh: connect to host 10.123.68.211 port 90: Network is unreachable', 255), 'ENETUNREACH')
+  assert.equal(classifySshFailure('ssh: connect to host h port 22: No route to host', 255), 'ENETUNREACH')
+})
