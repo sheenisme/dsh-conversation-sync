@@ -25,8 +25,12 @@ import { buildEvents, toLiveInput } from './lib/events.js'
 import { discoverMachines } from './lib/sshconfig.js'
 import { createHostKeyGuard } from './lib/hostkey.js'
 import { scanMachine } from './lib/discovery.js'
-import { triggerCodexBackfill, shellExecFor } from './lib/codex-backfill.js'
+import { triggerCodexBackfill, shellExecFor, codexHomeOf } from './lib/codex-backfill.js'
+import { queryCodexThread, describeVisibility, shellExecForProbe, threadIdOfPath } from './lib/codex-thread.js'
+import { stripUnverifiableReasoning } from './lib/codex-reasoning-repair.js'
+import { repairThreadLineage } from './lib/codex-lineage-repair.js'
 import { shortenTitle } from './lib/discovery.js'
+import { readScanCache, writeScanCache, describeCacheAge, SCAN_CACHE_STALE_MS } from './lib/scan-cache.js'
 import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, readDshSessionCwd, dshSessionExists, countDshEvents, inspectDshLog } from './lib/dsh-sessions.js'
 import { compareSides, resolveDirection } from './lib/newer.js'
 import { SyncRollback, diagnoseFailure, preflight } from './lib/rollback.js'
@@ -54,6 +58,16 @@ const DIRECTIONS = ['in', 'out', 'both', 'auto']
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 const SCAN_TTL_MS = 15_000
 const SCAN_INTERVAL_MS = 30_000
+/**
+ * How often a full background rescan runs, on top of the 30-second timer.
+ *
+ * The 30-second timer keeps the cache warm; this is the floor below which a
+ * machine's result is treated as too old to show without saying so. It exists
+ * as a separate setting because the two questions are different: "is the panel
+ * up to date right now" (seconds) and "how much drift am I willing to accept
+ * before a rescan is mandatory" (a day, by default, as the user asked).
+ */
+const AUTO_REFRESH_DEFAULT_HOURS = 24
 /**
  * How long one machine's finished scan stays usable.
  *
@@ -150,13 +164,38 @@ function safeId(value) {
 // storage table: the domain schema is versioned, and adding a table would make
 // every existing install run a migration for two booleans.
 const PREFERENCES_FILE = path.join(ROOT, 'preferences.json')
+/**
+ * Where the last finished scan lives between runs.
+ *
+ * See `lib/scan-cache.js` for why this exists at all: an in-memory cache made
+ * the scan a property of the panel being open, so closing the panel discarded
+ * a minute of SSH work and reopening it started over.
+ */
+const SCAN_CACHE_FILE = path.join(ROOT, 'scan-cache.json')
 // `scanMachines` holds the per-machine switch. An SSH host is NOT scanned
 // until the user ticks it: a real ~/.ssh/config here lists fourteen hosts,
 // three of which are unreachable and one of which needs over a minute, so
 // scanning all of them by default cost 110 seconds and filled the panel with
 // other people's machines. The local machine is always scanned — it is where
 // the DSH side lives and its scan costs milliseconds.
-const DEFAULT_PREFERENCES = { sidebarEntry: true, settingsEntry: true, scanMachines: {} }
+const DEFAULT_PREFERENCES = {
+  sidebarEntry: true,
+  settingsEntry: true,
+  scanMachines: {},
+  /**
+   * How often to rescan on its own, in hours. 0 switches it off.
+   *
+   * The user asked for "a scan that keeps itself current, once a day by
+   * default" rather than a scan that only exists while the panel is open. The
+   * 30-second timer already refreshes the cache while the plugin is loaded;
+   * this is the bound on how stale a result may be before a refresh is treated
+   * as due even if nothing else changed. A day is the default because
+   * conversations, not files, are what a scan lists: they change when someone
+   * talks to an agent, and the polling half of the plugin already catches that
+   * for bound sessions.
+   */
+  scanRefreshHours: AUTO_REFRESH_DEFAULT_HOURS,
+}
 
 async function readPreferences() {
   try {
@@ -168,11 +207,26 @@ async function readPreferences() {
       scanMachines: parsed?.scanMachines && typeof parsed.scanMachines === 'object' && !Array.isArray(parsed.scanMachines)
         ? Object.fromEntries(Object.entries(parsed.scanMachines).filter(([, value]) => typeof value === 'boolean'))
         : {},
+      scanRefreshHours: normalizeRefreshHours(parsed?.scanRefreshHours),
     }
   } catch {
     // A missing or corrupt preferences file must not break the panel.
     return { ...DEFAULT_PREFERENCES, scanMachines: {} }
   }
+}
+
+/**
+ * Clamp the refresh interval to something a timer can accept.
+ *
+ * 0 is a real value ("never refresh on its own") and is kept. Everything else
+ * is bounded to a day at most: a value of a thousand hours would mean "never"
+ * spelled wrong, and a negative one would make every tick think it was overdue.
+ */
+function normalizeRefreshHours(value) {
+  if (value === 0) return 0
+  const hours = Number(value)
+  if (!Number.isFinite(hours) || hours <= 0) return AUTO_REFRESH_DEFAULT_HOURS
+  return Math.min(24, Math.max(1, hours))
 }
 
 async function writePreferences(next) {
@@ -252,6 +306,42 @@ export async function apply(ctx, config = {}) {
   let statesTable
   let machinesCache = { machines: [{ id: 'local', label: 'Local machine', kind: 'local' }], warnings: [] }
   let externalCache = { at: 0, byMachine: {}, errors: {}, dsh: [] }
+  /**
+   * Reuse the last scan from disk, if there is one.
+   *
+   * This is what makes the panel open on real data instead of "the plugin host
+   * is still starting" and then a minute of scanning. The result is treated as
+   * a NORMAL cache — the same `externalCache` a finished scan would leave — so
+   * every consumer (the listing route, the sidebar, the timer) needs no
+   * knowledge of where it came from. A rescan still starts immediately and
+   * overwrites it; this only decides what is on screen until it answers.
+   *
+   * Deliberately loaded BEFORE `refreshMachines()`, and only the external half:
+   * the DSH half is local and re-read on every listing (see `listDshNow`), so a
+   * copy of it from yesterday would be strictly worse than the live one.
+   */
+  try {
+    const restored = await readScanCache(SCAN_CACHE_FILE, { logger })
+    if (restored) {
+      externalCache = {
+        at: restored.at,
+        byMachine: restored.byMachine,
+        errors: restored.errors,
+        dsh: externalCache.dsh,
+        // Not a field of the plain cache: it lets the route tell the panel
+        // "this is what the last run found, a rescan is in flight" without
+        // having to guess from timestamps.
+        restored: true,
+      }
+      const age = describeCacheAge(restored.at)
+      logger.info?.(
+        `[conversation-sync] reused the scan cache from ${Math.round((age.ageMs ?? 0) / 60000)} minute(s) ago ` +
+        `(${Object.keys(restored.byMachine).length} machine(s))`,
+      )
+    }
+  } catch (error) {
+    logger.debug?.(`[conversation-sync] scan cache not restored: ${error?.message ?? error}`)
+  }
   /**
    * The last finished scan of each machine, and when it finished.
    *
@@ -589,6 +679,46 @@ export async function apply(ctx, config = {}) {
     let written = 0
     let content = ''
     let title
+    // Where the tool will actually read this conversation, asked of the tool.
+    //
+    // A Codex thread is not a file: `state_5.sqlite.threads.rollout_path` names
+    // the rollout Codex reads, and Codex moves that pointer every time it
+    // resumes — one measured thread id had five rollout files, four of them
+    // abandoned. A binding that keeps its original path therefore appends to a
+    // file nobody reads: the sync succeeds, the bytes are on disk, and the
+    // conversation in the editor never changes. So the path is re-read here and
+    // the binding follows it.
+    //
+    // Read-only and lock-free on purpose (`thread/read` takes no writer lock),
+    // and skipped whenever the probe cannot answer: an offline machine must not
+    // turn a working export into a failure.
+    //
+    // The probe spawns `codex app-server`, so it costs a second and a process.
+    // It runs only for a codex binding, and only when the binding is actually
+    // about to write (an unchanged binding returns before this in `syncBinding`).
+    let codexProbe
+    let codexExec
+    let codexHome
+    let codexThreadId
+    /** Whether the tool confirmed it took the write; see the block after it. */
+    let codexVisibility
+    if (binding.kind === 'codex') {
+      try {
+        codexExec = shellExecForProbe(transport, { posix: machine?.kind === 'ssh' })
+        codexHome = codexHomeOf(binding.externalPath, { posix: machine?.kind === 'ssh' })
+        codexThreadId = threadIdOfPath(binding.externalPath)
+        if (codexExec && codexHome && codexThreadId) {
+          codexProbe = await queryCodexThread({ exec: codexExec, home: codexHome, threadId: codexThreadId })
+          if (codexProbe.ok && codexProbe.path && codexProbe.path !== binding.externalPath) {
+            note('info', `${binding.name}: Codex moved this conversation to ${path.posix.basename(codexProbe.path)}; following it`)
+            binding.externalPath = codexProbe.path
+            await bindingsTable.put(binding.id, binding)
+          }
+        }
+      } catch (error) {
+        logger.debug?.(`[conversation-sync] codex thread probe skipped: ${error?.message ?? error}`)
+      }
+    }
     // Whether the target file already exists decides whether a rollout header
     // (Codex `session_meta`) has to be written: appending a second one to a file
     // that already has one corrupts the session for the tool.
@@ -599,6 +729,64 @@ export async function apply(ctx, config = {}) {
     const previous = statBefore ? (await transport.read(binding.externalPath)).toString('utf8') : ''
     /** Highest ordinal already on disk, so an append never reuses a number. */
     let ordinalOffset = maxOrdinal(previous)
+    // Codex rows that the OFFICIAL backend rejects on replay, removed in place.
+    //
+    // A turn run on a third-party provider leaves a `reasoning` row whose
+    // `encrypted_content` is a UUID-shaped placeholder and whose thinking is in
+    // plaintext. Chatting on that provider works; continuing the same thread on
+    // an official model answers 400 `array_above_max_length` forever, because
+    // the whole history is replayed. Dropping those rows is the repair (measured
+    // against the real binary and the real backend — the turn then completes),
+    // and it is applied here rather than at import because the offending rows are
+    // already in the file the tool reads.
+    //
+    // This never touches a row we wrote: our export emits no reasoning rows at
+    // all, and every one of the 1324 rows found on the reporting machine lacked
+    // our `dshSyncId` marker. The signature is also narrow by design — plaintext
+    // content AND a placeholder/absent ciphertext — so a row carrying real
+    // ciphertext is kept even when it also has content.
+    let repaired = 0
+    let sanitized = previous
+    if (binding.kind === 'codex' && previous) {
+      const result = stripUnverifiableReasoning(previous)
+      if (result.dropped > 0) {
+        sanitized = result.content
+        repaired = result.dropped
+        note('info', `${binding.name}: removed ${repaired} reasoning row(s) the official model cannot replay`)
+        logger.info?.(`[conversation-sync] ${binding.name}: sanitized ${repaired} unreplayable reasoning row(s) in ${path.posix.basename(binding.externalPath)}`)
+      }
+    }
+    // The same repair for the EARLIER segments of this thread.
+    //
+    // A Codex thread spans several rollout files and Codex replays all of them,
+    // so a bad row in an old segment breaks official-model turns exactly as a
+    // bad row in the current file would. Measured: the bound thread's five
+    // segments had the single offending row in the OLDEST one, so fixing only
+    // the current file looked successful and left the 400 in place.
+    //
+    // Runs after the current file's own repair so the count reported to the user
+    // is one number, and only for codex bindings that are actually writing.
+    if (binding.kind === 'codex' && previous) {
+      try {
+        const lineageExec = shellExecForProbe(transport, { posix: machine?.kind === 'ssh' })
+        if (lineageExec && codexHome && codexThreadId) {
+          const lineage = await repairThreadLineage({
+            exec: lineageExec,
+            home: codexHome,
+            threadId: codexThreadId,
+            transport,
+            logger,
+          })
+          if (lineage.dropped > 0) {
+            repaired += lineage.dropped
+            note('info', `${binding.name}: removed ${lineage.dropped} reasoning row(s) from ${lineage.repaired.length} earlier segment(s) of this conversation`)
+            logger.info?.(`[conversation-sync] ${binding.name}: lineage repaired ${lineage.dropped} row(s) across ${lineage.repaired.length}/${lineage.files} segment(s)`)
+          }
+        }
+      } catch (error) {
+        logger.debug?.(`[conversation-sync] lineage repair skipped: ${error?.message ?? error}`)
+      }
+    }
     // Gemini records the SHA-256 of the project root in every chat header.
     let projectHash
     if (binding.kind === 'gemini') {
@@ -675,9 +863,11 @@ export async function apply(ctx, config = {}) {
       }
       written += usable.length
     }
-    if (!content) return { written: 0 }
+    if (!content && repaired === 0) return { written: 0 }
     if (!statBefore) await transport.mkdir(dirOf(machine, binding.externalPath))
-    const next = previous + content
+    // `sanitized` is `previous` unless unreplayable rows were removed, so an
+    // ordinary sync still appends to the bytes on disk without rewriting them.
+    const next = sanitized + content
     await transport.write(binding.externalPath, next)
     // Codex does not list rollout files: its picker queries `state_5.sqlite`
     // and needs both a `threads` row and a turn projection before a conversation
@@ -693,6 +883,47 @@ export async function apply(ctx, config = {}) {
         posix,
         logger,
       })
+      // Ask the tool whether the conversation it will show actually grew.
+      //
+      // This is the second half of the reported bug: the sync reported success
+      // (the bytes were on disk) while the editor showed the same conversation
+      // as before, so the user had no way to tell a working export from a
+      // silently ignored one. A probe before the write and after it answers the
+      // only question that matters — "did the tool take it?" — and a "no" is
+      // returned as a WARNING on this result, not swallowed.
+      //
+      // It is deliberately not an error. The bytes are correctly written, the
+      // file is valid, and Codex may well ingest them the next time the user
+      // opens that conversation; failing the sync would roll back a write that
+      // is not wrong. But it must be SAID, which is what was missing.
+      //
+      // Cost control: only when this run actually appended something. A probe
+      // on a no-op sync would spawn the binary for nothing.
+      if (codexExec && codexHome && codexThreadId && written > 0) {
+        try {
+          const after = await queryCodexThread({ exec: codexExec, home: codexHome, threadId: codexThreadId })
+          const visibility = describeVisibility({ before: codexProbe, after })
+          if (!visibility.visible) {
+            // The distinction matters to the reader: a thread the tool does not
+            // know at all needs a different action from one it knows but has
+            // not re-read.
+            codexVisibility = {
+              visible: false,
+              turns: visibility.turns,
+              items: visibility.items,
+              reason: visibility.reason,
+              note: after?.ok
+                ? 'Codex has not picked up these messages yet. It re-reads a conversation when the conversation is opened or a new turn is run in it; the file itself is correct.'
+                : `Codex could not confirm the write (${after?.reason ?? 'no answer'}). The file is correct on disk.`,
+            }
+            note('info', `${binding.name}: ${codexVisibility.note}`)
+          } else {
+            codexVisibility = { visible: true, turns: visibility.turns, items: visibility.items }
+          }
+        } catch (error) {
+          logger.debug?.(`[conversation-sync] codex visibility check skipped: ${error?.message ?? error}`)
+        }
+      }
     }
     // Kimi lists a session from `state.json`, not from the wire log: without it
     // the directory exists but the CLI shows nothing. Written only when absent
@@ -726,7 +957,19 @@ export async function apply(ctx, config = {}) {
     // Handed to verify(): the exact bytes the file must now end with, and its
     // size. A write that silently truncated or landed in the wrong file shows
     // up here instead of in the user's source file later.
-    return { written, content, expectedSize: Buffer.byteLength(next, 'utf8') }
+    return {
+      written,
+      content,
+      expectedSize: Buffer.byteLength(next, 'utf8'),
+      // Absent unless this was a Codex write and the tool answered. Present but
+      // `visible:false` means the bytes are right and the tool has not re-read
+      // them — a warning the panel shows, not a failure that undoes the write.
+      visibility: codexVisibility,
+      // Rows removed because the official backend cannot replay them. Reported
+      // so a repair is never silent: the user's file did change, and by exactly
+      // this many lines.
+      ...(repaired > 0 ? { repaired } : {}),
+    }
   }
 
   const syncBinding = async (binding, forced = false, directionOverride) => {
@@ -878,12 +1121,37 @@ export async function apply(ctx, config = {}) {
       }
       state.lastError = undefined
       state.lastFailure = undefined
+      // The Codex "synced but not yet visible" warning has to outlive the
+      // request that produced it. It used to ride only on the sync response, so
+      // a poll-driven sync (which the user never clicked) showed nothing at all
+      // and the panel looked healthy while the editor showed an untouched
+      // conversation. Recorded here, cleared by the next sync that the tool
+      // confirms.
+      state.lastVisibility = outResult?.visibility ?? undefined
+      // Rows removed from the file; kept so the dialog can say the file changed
+      // by exactly this many lines even after a reload.
+      if (outResult?.repaired) state.lastRepaired = outResult.repaired
+      else state.lastRepaired = undefined
       await saveState(state)
       dirty.delete(binding.id)
       // Both sides just moved, so the cached newer-side answer is stale by
       // construction — the next poll must re-read instead of reusing it.
       comparisonCache.delete(binding.id)
-      return { id: binding.id, imported, written, direction, configured, comparison }
+      // `visibility` rides along as a warning, not a failure: the write landed
+      // and rolling it back would lose correct data. The panel renders it next
+      // to the binding so "synced, but the tool has not re-read it yet" is
+      // visible instead of the sync looking like it did nothing.
+      return {
+        id: binding.id,
+        imported,
+        written,
+        direction,
+        configured,
+        comparison,
+        ...(outResult?.visibility ? { visibility: outResult.visibility } : {}),
+        // The file was changed for a reason beyond appending; say how much.
+        ...(outResult?.repaired ? { repaired: outResult.repaired } : {}),
+      }
     } catch (error) {
       const outcome = rollback
         ? await rollback.fail(snapshot, error, context, { externalTransport: transport })
@@ -1106,6 +1374,12 @@ export async function apply(ctx, config = {}) {
         errors,
         dsh: await listDshSessions({ persistence, sessions: sessionStore, logger }),
       }
+      // Persisted AFTER the DSH half is refreshed, so the timestamp on disk
+      // describes a scan that actually finished rather than one that was still
+      // running when the process went away. Not awaited: a slow disk must not
+      // hold the `sessions` route that is waiting on this very promise.
+      void writeScanCache(SCAN_CACHE_FILE, externalCache, { logger })
+        .then(written => { if (written) logger.debug?.('[conversation-sync] scan cache written') })
       return externalCache
     })()
     try {
@@ -1242,8 +1516,56 @@ export async function apply(ctx, config = {}) {
   }, 'conversation-sync/poll')
 
   await ctx.effect(() => {
-    const timer = ctx.interval(() => { void scanExternal(false) }, SCAN_INTERVAL_MS)
-    return () => timer?.()
+    // Two timers, two questions.
+    //
+    // The fast one keeps the cache warm while the plugin is loaded — that is
+    // what makes the panel feel live. The slow one is the user's actual
+    // requirement ("rescan once a day on its own"): it survives the panel being
+    // closed, because the plugin host stays loaded, and it does not depend on
+    // anybody looking at anything.
+    const fast = ctx.interval(() => { void scanExternal(false) }, SCAN_INTERVAL_MS)
+    let slow = null
+    let slowHours = -1
+    /**
+     * Re-arm the slow timer when the setting changes.
+     *
+     * Re-read on every fast tick instead of only at startup: the interval is a
+     * user preference, and having to restart DSH for "check every 3 hours"
+     * to take effect would be a worse bug than the one being fixed. Re-arming
+     * only when the number actually changed keeps the timer's own drift out of
+     * the picture — resetting every 30 seconds would mean it never fires.
+     */
+    const armSlow = async () => {
+      const preferences = await readPreferences()
+      const hours = preferences.scanRefreshHours
+      if (hours === slowHours) return
+      slowHours = hours
+      slow?.()
+      slow = null
+      if (!(hours > 0)) {
+        logger.info?.('[conversation-sync] automatic rescan is off')
+        return
+      }
+      const periodMs = hours * 60 * 60 * 1000
+      logger.info?.(`[conversation-sync] automatic rescan every ${hours} hour(s)`)
+      slow = ctx.interval(() => {
+        // An automatic refresh is a full one: the point is to correct drift, and
+        // a per-machine TTL of two minutes would otherwise let every machine
+        // answer "I was checked recently" to a question asked hours later.
+        void scanExternal(true).catch(error => {
+          logger.warn?.(`[conversation-sync] automatic rescan failed: ${error?.message ?? error}`)
+        })
+      }, periodMs)
+    }
+    void armSlow().catch(() => {})
+    // Re-arm on the fast timer, which is already running: no second interval
+    // for a value that changes once a month.
+    const rearm = ctx.interval(() => { void armSlow().catch(() => {}) }, SCAN_INTERVAL_MS)
+    return () => {
+      fast?.()
+      rearm?.()
+      slow?.()
+    }
   }, 'conversation-sync/scan-timer')
 
   ctx.on('session/event', (session, event) => {
@@ -1302,6 +1624,11 @@ export async function apply(ctx, config = {}) {
         const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
         if (!wantsFinishedScan) kickScan(!!body.force)
         const preferences = await readPreferences()
+        // How old is what we just handed over? The panel needs this to say "last
+        // scanned 3 hours ago" instead of pretending a cache restored from disk
+        // is a live result. `restored` is cleared the moment a scan finishes, so
+        // it can never be true alongside a fresh `at`.
+        const cacheAge = describeCacheAge(cache.at)
         // Re-read the DSH side every time: a session created by the import that
         // just finished (or by the agent in another tab) has to appear without
         // the user reloading the whole window, and local log reads are cheap.
@@ -1331,12 +1658,22 @@ export async function apply(ctx, config = {}) {
           // What the panel needs to say "still looking" honestly instead of
           // "nothing here": a scan is running and this snapshot is partial.
           scanning,
+          // Whether the numbers above came from disk (a previous run) or are
+          // fresh, plus how old they are. Without this the panel cannot tell a
+          // live answer from a restored one, and "the scan only happens while I
+          // am looking" was exactly the complaint.
+          restored: !!cache.restored,
+          ageMs: cacheAge.ageMs,
+          stale: cacheAge.stale,
           // Machines the cache has not reported on yet, so the right-hand tree
           // can show them as pending rather than as empty.
           pending: scanning ? wantedMachineIds(machinesCache.machines, preferences).filter(id => !(id in cache.byMachine)) : [],
           // Which machines are switched on, so the panel can render the switch
           // without a second round trip and stay honest about what it will scan.
           scanMachines: preferences.scanMachines,
+          // The automatic refresh interval, in hours, so its control renders the
+          // value that is actually in effect rather than a default it assumes.
+          scanRefreshHours: preferences.scanRefreshHours,
         })
       }
 
@@ -1390,6 +1727,13 @@ export async function apply(ctx, config = {}) {
           sidebarEntry: body.sidebarEntry === undefined ? current.sidebarEntry : body.sidebarEntry !== false,
           settingsEntry: body.settingsEntry === undefined ? current.settingsEntry : body.settingsEntry !== false,
           scanMachines,
+          // The automatic refresh interval. `0` is an explicit "never", so it is
+          // accepted rather than treated as "unset and use the default"; any
+          // other non-number is ignored so a stray value cannot silently turn
+          // the rescan into a 30-second storm.
+          scanRefreshHours: body.scanRefreshHours === undefined
+            ? current.scanRefreshHours
+            : normalizeRefreshHours(body.scanRefreshHours),
         }
         await writePreferences(next)
         // A switch the user just flicked must take effect now, not on the next
@@ -1397,6 +1741,9 @@ export async function apply(ctx, config = {}) {
         // new set instead of serving results for a host that was just turned off.
         externalCache = { at: 0, byMachine: {}, errors: {}, dsh: externalCache.dsh }
         for (const id of Object.keys(machineScans)) delete machineScans[id]
+        // The empty cache must reach the disk too, or a restart would restore
+        // the very results this switch was meant to discard.
+        void writeScanCache(SCAN_CACHE_FILE, externalCache, { logger })
         void scanExternal(true)
         return Response.json({ preferences: next })
       }

@@ -1002,6 +1002,24 @@ window.__ModuleLoader__.load({
                       : state?.lastSyncAt
                         ? jsx('span', { className: 'cs-nameMeta', children: `${t('panel.lastSync')} ${new Date(state.lastSyncAt).toLocaleString()}` })
                         : null,
+                    // The file was rewritten by the repair: say so, because the
+                    // user's own file changed and a silent change is worse than
+                    // an explained one.
+                    state?.lastRepaired
+                      ? jsx('span', { className: 'cs-nameMeta', children: format(t('panel.repaired'), { count: state.lastRepaired }) })
+                      : null,
+                    // "Synced" is not the same as "the tool shows it". This is
+                    // the line that turns a silent no-op into a report: hidden
+                    // when the tool confirmed the write, shown with the reason
+                    // when it did not.
+                    state?.lastVisibility && state.lastVisibility.visible === false
+                      ? jsx('span', {
+                        className: 'cs-nameMeta',
+                        style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' },
+                        title: state.lastVisibility.reason,
+                        children: `${state.lastVisibility.confirmed === false ? t('panel.unconfirmed') : t('panel.notVisible')} ${state.lastVisibility.reason}`,
+                      })
+                      : null,
                   ] }) }),
                   jsx('td', { children: jsx('select', {
                     className: 'cs-select',
@@ -1141,6 +1159,36 @@ window.__ModuleLoader__.load({
             t('panel.showCompacted'),
           ] }),
           jsx('span', { className: 'cs-spacer' }),
+          // How often the machines are re-read in the background. The scan is
+          // the plugin's job, not the page's, so this is the only knob the user
+          // needs: it decides the refresh cadence whether or not this panel is
+          // open. Rendered as a select because the useful choices are a handful
+          // of round numbers, not a free-text interval.
+          jsxs('label', { className: 'cs-check', title: t('panel.autoRefreshHint'), children: [
+            jsx('span', { children: t('panel.autoRefresh') }),
+            jsx('select', {
+              className: 'cs-select',
+              value: String(prefs.scanRefreshHours ?? 24),
+              disabled: busy,
+              onChange: e => void setPreference({ scanRefreshHours: Number(e.target.value) }),
+              children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
+                value: String(hours),
+                children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
+              }, `refresh${hours}`)),
+            }),
+          ] }),
+          // Where the visible list came from. Without this line a restored
+          // cache and a fresh scan look identical, and the user cannot tell
+          // whether what they are looking at is a minute or a day old.
+          (cache.at ?? 0) > 0
+            ? jsx('span', {
+              className: 'cs-itemMeta',
+              title: cache.stale ? t('panel.cacheStale') : t('panel.cacheRestored'),
+              children: format(t('panel.cacheAge'), {
+                when: new Date(cache.at).toLocaleTimeString(),
+              }) + (cache.stale ? ` · ${t('panel.cacheStale')}` : ''),
+            })
+            : null,
           jsx('button', {
             className: 'cs-btn',
             onClick: () => void load(true),
@@ -1284,6 +1332,13 @@ window.__ModuleLoader__.load({
       'panel.segNewer': 'Newer copy wins',
       'panel.pairNow': 'Bind',
       'panel.refresh': 'Refresh',
+      'panel.autoRefresh': 'Re-scan every',
+      'panel.autoRefreshHint': 'How often the machines are re-read in the background. The scan runs whether or not this page is open, and its result is cached to disk, so reopening the page shows what was already found instead of starting over.',
+      'panel.autoRefreshOff': 'never',
+      'panel.autoRefreshHours': '{hours}h',
+      'panel.cacheAge': 'machine list scanned {when}',
+      'panel.cacheStale': 'machine list may be out of date — scanning again',
+      'panel.cacheRestored': 'machine list restored from disk',
       'panel.noWorkspace': 'No workspace',
       'panel.newSession': 'New session',
       'panel.newSessionHint': 'create a DSH session from the source on the right',
@@ -1338,6 +1393,9 @@ window.__ModuleLoader__.load({
       'panel.noBindings': 'No bindings yet. Select a session on each side, then choose a direction.',
       'panel.lastSync': 'Last sync:',
       'panel.failure': 'Sync failed:',
+      'panel.notVisible': 'Written, but the tool still shows the old conversation:',
+      'panel.unconfirmed': 'Written; the tool could not confirm it:',
+      'panel.repaired': 'Removed {count} unreplayable row(s) so the official model works:',
       'panel.pickLeft': 'Select a DSH session on the left first.',
       'panel.pickRight': 'Select an external session on the right first.',
       'panel.removeSource': 'Remove',
@@ -1393,6 +1451,13 @@ window.__ModuleLoader__.load({
       'panel.segNewer': '较新的覆盖较旧的',
       'panel.pairNow': '绑定',
       'panel.refresh': '刷新',
+      'panel.autoRefresh': '自动重扫间隔',
+      'panel.autoRefreshHint': '后台重新读取机器的间隔。扫描与这个页面是否打开无关，结果会写入磁盘缓存，所以再次打开页面时直接显示已扫描的结果，而不是重新开始。',
+      'panel.autoRefreshOff': '不自动',
+      'panel.autoRefreshHours': '{hours} 小时',
+      'panel.cacheAge': '机器列表扫描于 {when}',
+      'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
+      'panel.cacheRestored': '机器列表来自磁盘缓存',
       'panel.noWorkspace': '未归属工作区',
       'panel.newSession': '新建会话',
       'panel.newSessionHint': '用右侧的来源创建一个 DSH 会话',
@@ -1447,6 +1512,9 @@ window.__ModuleLoader__.load({
       'panel.noBindings': '还没有绑定。在左右两侧各选一个会话，再选择方向。',
       'panel.lastSync': '上次同步：',
       'panel.failure': '同步失败：',
+      'panel.notVisible': '已写入，但工具里还是旧会话：',
+      'panel.unconfirmed': '已写入，工具未能确认：',
+      'panel.repaired': '已移除 {count} 行官方模型无法回放的内容，官方模型现在可用：',
       'panel.pickLeft': '请先在左侧选择一个 DSH 会话。',
       'panel.pickRight': '请先在右侧选择一个外部会话。',
       'panel.removeSource': '删除',
