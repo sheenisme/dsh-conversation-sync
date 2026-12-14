@@ -1,6 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs/promises'
+import { mkdirp } from './lib/mkdir.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
 import Schema from '@deepseek-ai/schemastery'
@@ -230,7 +231,7 @@ function normalizeRefreshHours(value) {
 }
 
 async function writePreferences(next) {
-  await fs.mkdir(ROOT, { recursive: true })
+  await mkdirp(ROOT)
   const temporary = `${PREFERENCES_FILE}.${process.pid}.tmp`
   await fs.writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   await fs.rename(temporary, PREFERENCES_FILE)
