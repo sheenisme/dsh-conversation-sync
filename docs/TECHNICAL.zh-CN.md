@@ -187,6 +187,32 @@ DSH 侧**绝不**通过直接操作文件来修改。如果失败前事件已经
   访问。在存储打开之前它返回 `503 not ready`；面板把它当作加载状态，因为把它渲染成
   「没有会话」会让面板刚打开的头几秒看起来是空的。
 
+## 导入的会话必须被「宣告」，而不只是被写入
+
+写一份会话日志和创建一个会话是两件事，只有后者会告诉宿主的其余部分：这个会话存在。
+
+`ctx.sessionProjectionCache` 为每个会话保存一行持久记录，写入时机是它收到
+`session/created` 事件——该事件由 `SessionStore.announce` 发出，而 `announce` 只对
+经过 `sessions.prepare` 的会话执行。插件若直接调用
+`ctx.sessionPersistence.create(...)`，写出的日志完全合法，但没有任何东西去宣告它，
+于是投影行永远不会被写入。会话本身仍能打开（读取时会从日志重建），但每一个
+「优先读缓存而不是读日志」的列表都会迟到，或者根本看不到它。
+
+0.2.2 没有宣告这一步可走，缓存为此提供了 `coldSnapshot(header, 0, events)`。该方法在
+0.2.3+ 已被移除，替代做法是按宿主自己的方式存储会话：
+
+```js
+const data = await ctx.sessionData.create(header, { seed: events, signal })
+const handle = await ctx.agents.createFromData(data, { mode: 'create', signal })
+await handle.dispose()
+```
+
+`createFromData` 负责存储种子、宣告会话并接管这份数据；`dispose` 随后释放 agent。
+本插件在两个服务都存在时这样做，都不存在时退回旧的「先写日志再 `coldSnapshot`」路径
+——这正是同一个发行版能同时覆盖两条版本线的原因。结论来自实测而非推断：在
+0.3.0-rc.1 上导入后，`storages/session_projcache/sessions/<id>.json` 里出现了该会话的
+创建行；而走不到新路径的构建上，`session_projcache` 目录根本不存在。
+
 ## 为什么凭据名称是生成的，而不是派生的
 
 保存的 SSH 密钥路径位于 DSH 凭据库中，通过一个引用名称寻址。该库强制

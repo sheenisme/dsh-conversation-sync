@@ -300,6 +300,17 @@ export async function apply(ctx, config = {}) {
   const persistence = ctx.sessionPersistence
   const workspaces = ctx.workspaceRegistry
   const projectionCache = ctx.get('sessionProjectionCache')
+  /**
+   * The 0.2.3+ way to store a Session: create its data through `ctx.sessionData`
+   * and let the Agent factory own it.
+   *
+   * Both are resolved lazily because a plugin may be applied before the
+   * providers that offer them, and because the older hosts this plugin still
+   * supports (0.2.2) have neither. `undefined` therefore means "use the legacy
+   * path", not "the host is broken".
+   */
+  const sessionDataService = () => ctx.get('sessionData')
+  const agentRegistry = () => ctx.get('agents')
 
   let storage
   let bindingsTable
@@ -518,6 +529,39 @@ export async function apply(ctx, config = {}) {
         time: events.at(-1)?.time ?? header.createdAt,
       })
     }
+    await storeNewSession(header, events)
+    await ensureWorkspace(state)
+    await workspaces.get(state.workspaceId)?.attachSession(id)
+    return { id, lastSeq: events.length }
+  }
+
+  /**
+   * Store a brand-new Session's complete log.
+   *
+   * Two paths, because the host changed underneath this plugin:
+   *
+   * - 0.2.3 and later: `ctx.sessionData.create` stores the seed and
+   *   `ctx.agents.createFromData` publishes it. Publication is what emits
+   *   `session/created`, and the projection cache subscribes to that event to
+   *   write the Session's creation rows. Writing the log directly (the old
+   *   way) skips the announcement, so those rows are never written and the
+   *   panel's own listing falls back to reading every log on each open.
+   * - 0.2.2: neither service exists. There is no announcement to make and
+   *   `ctx.sessionProjectionCache.coldSnapshot` is how that host is told about
+   *   a Session it did not create itself.
+   */
+  const storeNewSession = async (header, events) => {
+    const data = sessionDataService()
+    const agents = agentRegistry()
+    if (data?.create && agents?.createFromData) {
+      const controller = new AbortController()
+      const created = await data.create(header, { seed: events, signal: controller.signal })
+      // The factory owns the data from here: it stores the seed, announces the
+      // Session, and closes the data. `dispose` then releases the agent.
+      const handle = await agents.createFromData(created, { mode: 'create', signal: controller.signal })
+      await handle.dispose()
+      return
+    }
     const handle = await persistence.create(header)
     try {
       await handle.append(events)
@@ -526,9 +570,6 @@ export async function apply(ctx, config = {}) {
       await handle.close()
     }
     projectionCache?.coldSnapshot?.(header, 0, events)
-    await ensureWorkspace(state)
-    await workspaces.get(state.workspaceId)?.attachSession(id)
-    return { id, lastSeq: events.length }
   }
 
   /** Append events to an existing imported session (live first, persistence second). */

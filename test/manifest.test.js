@@ -72,15 +72,22 @@ const satisfiesRange = (version, range) => String(range).trim().split(/\s+/).eve
 
 test('manifest: declares the DSH range it is tested against', async () => {
   const pkg = await manifest()
-  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1 <0.3.0-0')
+  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1 <0.4.0-0')
   assert.equal(pkg.dsh.manifestVersion, 1)
   // The range must admit every release the CI matrix runs, prereleases
   // included: dsh-app-boot calls semver.satisfies(..., {includePrerelease:true}).
-  for (const version of ['0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2']) {
+  // 0.3.x joined the matrix when the host dropped `coldSnapshot`, so the range
+  // covers both the old and the new line on purpose: one plugin version serves
+  // both, because `storeNewSession` picks the creation path at runtime.
+  for (const version of [
+    '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2',
+    '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1',
+  ]) {
     assert.ok(satisfiesRange(version, pkg.engines.dsh), `${version} must be admitted`)
   }
   // ...and must reject the next major line, so a future break is caught.
-  assert.equal(satisfiesRange('0.3.0', pkg.engines.dsh), false)
+  assert.equal(satisfiesRange('0.4.0-alpha.1', pkg.engines.dsh), false)
+  assert.equal(satisfiesRange('0.4.0', pkg.engines.dsh), false)
 })
 
 test('manifest: the comparator itself agrees with semver on the edge cases', async () => {

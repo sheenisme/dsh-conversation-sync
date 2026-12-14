@@ -240,6 +240,38 @@ component's session log).
   the panel treats that as a loading state, because rendering it as "no sessions"
   made the panel look empty for the first seconds after it opened.
 
+## An imported Session must be *announced*, not just written
+
+Writing a Session log and creating a Session are two different things, and only
+the second one tells the rest of the host that the Session exists.
+
+`ctx.sessionProjectionCache` keeps one durable row per Session and writes it
+when it sees the `session/created` event — emitted by `SessionStore.announce`,
+which only runs for a Session that went through `sessions.prepare`. A plugin
+that calls `ctx.sessionPersistence.create(...)` directly writes a perfectly
+valid log that nothing ever announces, so the projection rows are never
+written. The Session still opens (reads rebuild from the log), but every list
+that prefers the cache over a log read sees it late or not at all.
+
+0.2.2 had no announcement to make, and the cache offered `coldSnapshot(header,
+0, events)` for exactly this case. That method is gone in 0.2.3+, and the
+replacement is to store the Session the way the host stores its own:
+
+```js
+const data = await ctx.sessionData.create(header, { seed: events, signal })
+const handle = await ctx.agents.createFromData(data, { mode: 'create', signal })
+await handle.dispose()
+```
+
+`createFromData` stores the seed, announces the Session, and owns the data;
+`dispose` then releases the agent. This plugin does that when both services
+exist and falls back to the old write-then-`coldSnapshot` path when they do
+not, which is what lets one release cover both lines. Verified by inspection,
+not by assumption: an import on 0.3.0-rc.1 now produces
+`storages/session_projcache/sessions/<id>.json` with the Session's creation
+rows, and the same import on a build without the new path produced no
+`session_projcache` directory at all.
+
 ## Why credential names are generated, not derived
 
 A saved SSH key path lives in DSH's credential store, addressed by a reference
