@@ -328,11 +328,11 @@ window.__ModuleLoader__.load({
             setMachineWarnings(value.warnings ?? [])
             setKeys(value.keys ?? {})
           }),
-          // `wait: false` is the panel's contract: start a scan if one is due,
+          // `wait: false` is the panel's contract: only scan on explicit refresh,
           // answer from the cache immediately, and let the poll fill the trees
           // in. Without it a refresh would freeze the window for the whole scan.
           settle(rpc('sessions', force ? { force: true, wait: false } : { wait: false }), value => setCache(value)),
-          settle(rpc('bindings'), value => {
+          settle(rpc('bindings', { cachedOnly: !force }), value => {
             setBindings(value.bindings ?? [])
             setStates(value.states ?? [])
             setComparisons(value.comparisons ?? {})

@@ -6,7 +6,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { z } from 'zod'
 import Schema from '@deepseek-ai/schemastery'
 import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValidKeyRef, resolveExportCwd } from './lib/transports.js'
-import { createTransportPool, mapLimit } from './lib/pool.js'
+import { mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
 import { renderSessionLines, maxOrdinal, canonicalUuid } from './lib/native.js'
 
@@ -447,15 +447,26 @@ export async function apply(ctx, config = {}) {
     })
   }
 
-  // One live transport per machine, reused across scans, polls and syncs, so a
-  // 30s discovery tick does not pay for a fresh SSH handshake every time.
-  const transportPool = createTransportPool({
-    create: (machine, keyRef) => transportFor(machine, keyRef),
-    logger,
-  })
-  const pooledTransport = (machine, keyRef) => transportPool.get(machine, keyRef)
-  const withPooledTransport = (machine, keyRef, fn) => transportPool.run(machine, keyRef, fn)
-  const discardTransport = machine => transportPool.discard(machine)
+  // Each operation owns its SSH master. Reuse it inside the operation only:
+  // finishing a scan must never disconnect a concurrent sync or rollback.
+  const activeTransports = new Set()
+  let disposed = false
+  const acquireTransport = async (machine, keyRef) => {
+    const transport = await transportFor(machine, keyRef)
+    if (disposed) {
+      await transport.close?.()
+      throw new Error('conversation-sync stopped')
+    }
+    activeTransports.add(transport)
+    return transport
+  }
+  const releaseTransport = async transport => {
+    if (transport && activeTransports.delete(transport)) await transport.close?.()
+  }
+  const withTransport = async (machine, keyRef, fn) => {
+    const transport = await acquireTransport(machine, keyRef)
+    try { return await fn(transport) } finally { await releaseTransport(transport) }
+  }
 
   // ---------------------------------------------------------- session helpers
 
@@ -1034,9 +1045,7 @@ export async function apply(ctx, config = {}) {
     let direction = configured
     let comparison
     try {
-      // Pooled: syncing the same machine again (the common case, every poll)
-      // must not pay for another SSH handshake.
-      transport = await pooledTransport(machine, binding.keyRef)
+      transport = await acquireTransport(machine, binding.keyRef)
 
       // NEWER: decide from the timestamps before writing anything. A binding
       // set to 'both' used to push DSH text over a source file the user had
@@ -1210,12 +1219,9 @@ export async function apply(ctx, config = {}) {
       await saveState(state)
       comparisonCache.delete(binding.id)
       logger.warn?.(`[conversation-sync] ${binding.name}: ${failure.reason}`)
-      // A failed sync often means the connection itself is gone; drop it so the
-      // next attempt reconnects instead of retrying a dead socket forever.
-      if (machine?.kind === 'ssh' && !failure?.reason?.match(/not found|does not exist|permission/i)) {
-        discardTransport(machine)
-      }
       return { id: binding.id, error: failure.reason, failure, direction, configured, comparison }
+    } finally {
+      await releaseTransport(transport)
     }
   }
 
@@ -1286,10 +1292,8 @@ export async function apply(ctx, config = {}) {
       comparisonCache.set(key, { at: Date.now(), value })
       return value
     }
-    const pending = (async () => {
-      const transport = await pooledTransport(machine, binding.keyRef)
-      return await compareBindingSides(binding, getState(binding.id), transport)
-    })()
+    const pending = withTransport(machine, binding.keyRef, transport =>
+      compareBindingSides(binding, getState(binding.id), transport))
     // Store the promise itself: callers arriving while the stat is in flight
     // await the same round trip instead of starting another one.
     comparisonCache.set(key, { at: Date.now(), pending })
@@ -1327,13 +1331,7 @@ export async function apply(ctx, config = {}) {
 
   const scanMachineInto = async machine => {
     try {
-      // Kept open between ticks: a scan should not pay for a fresh SSH
-      // handshake every 30 seconds.
-      const result = await withPooledTransport(machine, undefined, transport => scanMachine(machine, { transport }))
-      // The scan reports a dead link as an error rather than throwing, so the
-      // pool never saw it and kept handing the same broken transport to every
-      // later tick. Drop it here so the next scan dials afresh.
-      if (result.transportFailed) discardTransport(machine)
+      const result = await withTransport(machine, undefined, transport => scanMachine(machine, { transport }))
       return { machineId: machine.id, sessions: result.sessions, errors: result.errors }
     } catch (error) {
       const message = String(error?.message ?? error)
@@ -1369,11 +1367,11 @@ export async function apply(ctx, config = {}) {
     // host is opt-in, because a real config lists hosts that are unreachable or
     // belong to someone else, and scanning them all is what made the panel take
     // 110 seconds and show fourteen machines nobody asked about.
-    const preferences = await readPreferences()
-    const wanted = machinesCache.machines.filter(machine => machineWanted(machine, preferences))
-    const wantedIds = new Set(wanted.map(machine => machine.id))
     scanning = true
     activeScan = (async () => {
+      const preferences = await readPreferences()
+      const wanted = machinesCache.machines.filter(machine => machineWanted(machine, preferences))
+      const wantedIds = new Set(wanted.map(machine => machine.id))
       // Results are written into the cache AS EACH MACHINE REPORTS, not once at
       // the end. A cold scan of thirteen hosts took 110 seconds (one jump-host
       // machine alone needed 100), and the panel renders nothing until the last
@@ -1509,7 +1507,7 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       logger.warn?.(`[conversation-sync] session migration failed: ${String(error?.message ?? error)}`)
     }
-    void scanExternal(true)
+    if (!externalCache.at) kickScan(true)
     // Versions before this one had no ceiling at all, so an existing install can
     // already hold thousands of copies from a fast poll loop. Clean once at
     // startup so the first thing the user sees is the reclaimed disk, not the
@@ -1523,10 +1521,9 @@ export async function apply(ctx, config = {}) {
         logger.info?.(`[conversation-sync] pruned ${report.removed.length} old backup(s), ${(report.bytes / 1048576).toFixed(1)} MB`)
       }
     }).catch(() => {})
-    return () => {
-      // Pooled SSH connections outlive the request that opened them, so they
-      // must be closed explicitly when the plugin is reloaded or removed.
-      discardTransport()
+    return async () => {
+      disposed = true
+      await Promise.allSettled([...activeTransports].map(releaseTransport))
       storage?.close?.()
     }
   }, 'conversation-sync/storage')
@@ -1558,56 +1555,17 @@ export async function apply(ctx, config = {}) {
   }, 'conversation-sync/poll')
 
   await ctx.effect(() => {
-    // Two timers, two questions.
-    //
-    // The fast one keeps the cache warm while the plugin is loaded — that is
-    // what makes the panel feel live. The slow one is the user's actual
-    // requirement ("rescan once a day on its own"): it survives the panel being
-    // closed, because the plugin host stays loaded, and it does not depend on
-    // anybody looking at anything.
-    const fast = ctx.interval(() => { void scanExternal(false) }, SCAN_INTERVAL_MS)
-    let slow = null
-    let slowHours = -1
-    /**
-     * Re-arm the slow timer when the setting changes.
-     *
-     * Re-read on every fast tick instead of only at startup: the interval is a
-     * user preference, and having to restart DSH for "check every 3 hours"
-     * to take effect would be a worse bug than the one being fixed. Re-arming
-     * only when the number actually changed keeps the timer's own drift out of
-     * the picture — resetting every 30 seconds would mean it never fires.
-     */
-    const armSlow = async () => {
-      const preferences = await readPreferences()
-      const hours = preferences.scanRefreshHours
-      if (hours === slowHours) return
-      slowHours = hours
-      slow?.()
-      slow = null
-      if (!(hours > 0)) {
-        logger.info?.('[conversation-sync] automatic rescan is off')
-        return
-      }
-      const periodMs = hours * 60 * 60 * 1000
-      logger.info?.(`[conversation-sync] automatic rescan every ${hours} hour(s)`)
-      slow = ctx.interval(() => {
-        // An automatic refresh is a full one: the point is to correct drift, and
-        // a per-machine TTL of two minutes would otherwise let every machine
-        // answer "I was checked recently" to a question asked hours later.
-        void scanExternal(true).catch(error => {
-          logger.warn?.(`[conversation-sync] automatic rescan failed: ${error?.message ?? error}`)
-        })
-      }, periodMs)
+    // Check the persisted timestamp, not the lifetime of this host. A zero
+    // interval disables all periodic network access, including after restart.
+    let stopped = false
+    const checkDue = async () => {
+      const { scanRefreshHours } = await readPreferences()
+      if (!stopped && scanRefreshHours > 0 && Date.now() - externalCache.at >= scanRefreshHours * 3600000) kickScan(true)
     }
-    void armSlow().catch(() => {})
-    // Re-arm on the fast timer, which is already running: no second interval
-    // for a value that changes once a month.
-    const rearm = ctx.interval(() => { void armSlow().catch(() => {}) }, SCAN_INTERVAL_MS)
-    return () => {
-      fast?.()
-      rearm?.()
-      slow?.()
-    }
+    const check = () => { void checkDue().catch(error => logger.warn?.(String(error))) }
+    const timer = ctx.interval(check, SCAN_INTERVAL_MS)
+    check()
+    return () => { stopped = true; timer?.() }
   }, 'conversation-sync/scan-timer')
 
   ctx.on('session/event', (session, event) => {
@@ -1664,7 +1622,7 @@ export async function apply(ctx, config = {}) {
         // not freeze the window until the slowest jump host answers.
         const wantsFinishedScan = body.wait === true || (body.force === true && body.wait !== false)
         const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
-        if (!wantsFinishedScan) kickScan(!!body.force)
+        if (!wantsFinishedScan && body.force) kickScan(true)
         const preferences = await readPreferences()
         // How old is what we just handed over? The panel needs this to say "last
         // scanned 3 hours ago" instead of pretending a cache restored from disk
@@ -1736,7 +1694,10 @@ export async function apply(ctx, config = {}) {
           const machine = machineById(binding.machineId)
           if (!machine) return
           try {
-            comparisons[binding.id] = await comparisonFor(binding)
+            if (body.cachedOnly) {
+              const cached = comparisonCache.get(binding.id)?.value
+              if (cached) comparisons[binding.id] = cached
+            } else comparisons[binding.id] = await comparisonFor(binding)
           } catch {
             comparisons[binding.id] = { newer: 'unknown', direction: 'both', reason: 'the machine could not be reached' }
           }
@@ -1778,6 +1739,7 @@ export async function apply(ctx, config = {}) {
             : normalizeRefreshHours(body.scanRefreshHours),
         }
         await writePreferences(next)
+        if (JSON.stringify(scanMachines) === JSON.stringify(current.scanMachines)) return Response.json({ preferences: next })
         // A switch the user just flicked must take effect now, not on the next
         // 30-second tick: drop the whole cache so the next poll rescans with the
         // new set instead of serving results for a host that was just turned off.
@@ -1804,7 +1766,7 @@ export async function apply(ctx, config = {}) {
           return Response.json({ error: `refusing to save under the invalid credential name "${ref}"` }, { status: 500 })
         }
         await ctx.credentials.set(ref, value)
-        externalCache.at = 0
+        kickScan(true)
         return Response.json({ ok: true, ref: refFor(machine) })
       }
 
@@ -1822,8 +1784,7 @@ export async function apply(ctx, config = {}) {
         }
         let home
         try {
-          const transport = await pooledTransport(machine, undefined)
-          home = await transport.home()
+          home = await withTransport(machine, undefined, transport => transport.home())
         } catch (error) {
           return Response.json({ error: `cannot resolve the home directory: ${error?.message ?? error}` }, { status: 502 })
         }

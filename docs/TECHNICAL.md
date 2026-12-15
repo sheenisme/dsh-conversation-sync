@@ -267,7 +267,7 @@ await handle.dispose()
 `dispose` then releases the agent. This plugin does that when both services
 exist and falls back to the old write-then-`coldSnapshot` path when they do
 not, which is what lets one release cover both lines. Verified by inspection,
-not by assumption: an import on 0.3.0-rc.1 now produces
+not by assumption: an import on 0.3.0-rc.1 and 0.3.0-rc.2 now produces
 `storages/session_projcache/sessions/<id>.json` with the Session's creation
 rows, and the same import on a build without the new path produced no
 `session_projcache` directory at all.

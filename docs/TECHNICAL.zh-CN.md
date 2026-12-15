@@ -210,7 +210,7 @@ await handle.dispose()
 `createFromData` 负责存储种子、宣告会话并接管这份数据；`dispose` 随后释放 agent。
 本插件在两个服务都存在时这样做，都不存在时退回旧的「先写日志再 `coldSnapshot`」路径
 ——这正是同一个发行版能同时覆盖两条版本线的原因。结论来自实测而非推断：在
-0.3.0-rc.1 上导入后，`storages/session_projcache/sessions/<id>.json` 里出现了该会话的
+0.3.0-rc.1 与 0.3.0-rc.2 上导入后，`storages/session_projcache/sessions/<id>.json` 里出现了该会话的
 创建行；而走不到新路径的构建上，`session_projcache` 目录根本不存在。
 
 ## 为什么凭据名称是生成的，而不是派生的
