@@ -218,7 +218,14 @@ emits, per turn:
 - `event_msg`/`task_started` — this record is what *creates* the turn; without it
   the turn does not exist. It carries `turn_id`, `root_turn_id` and
   `turn_attribution`.
-- `turn_context` — the cwd, approval policy and model Codex resumes with.
+- `turn_context` — the cwd, approval policy and model Codex resumes with. Its
+  shape is strictly deserialized: on 0.177.4 a context missing `model` /
+  `permission_profile` logs `skipping unknown rollout line during projection …
+  missing field`, and the older `collaboration_mode` form logs `missing field
+  settings`. The writer emits the minimal accepted set (`model`, `effort`,
+  `summary`, `multi_agent_version`, `realtime_active` and a managed
+  `permission_profile` with a read-only root), verified in an isolated
+  CODEX_HOME with four turns projected and zero skips.
 - the user `response_item` message, then `event_msg`/`item_completed` with
   `item.type: "UserMessage"` and lowercase `text` blocks.
 - per assistant block a `response_item` message, then `item_completed` with
@@ -240,11 +247,17 @@ writing `CommandExecution`, `FunctionCall`, `ToolCall`, `McpToolCall` and
 `WebSearch` items *do* project, but the conversation text is what matters, so the
 writer does not guess at tool-item shapes.
 
-**Known limit: the projection cache.** Codex caches its turn/item projection in
-`thread_history_1.sqlite`. A rollout that is *rewritten* with new turn ids keeps
-serving the old ones until that cache is cleared for the thread. Normal
-append-only use is unaffected, because appended turns get fresh ids and Codex
-picks them up.
+**The projection does not follow the rollout by itself.** Codex caches its
+turn/item projection in `thread_history_1.sqlite` and only `thread/resume`
+advances it. Measured on 0.177.4: after appending three turns to a rollout that
+had one, `thread/turns/list` still answered with the old single turn until a
+resume ran. The backfill therefore counts `task_started` records on disk and
+compares them with the `rootTurnId` entries the probe returned — fewer means
+resume. If another app-server already holds the thread, resume answers
+`already has an active writer`; the script reports `locked` without touching the
+file, and the panel warns instead of claiming success. A rollout that is
+*rewritten* with new turn ids still needs that thread's projection rows cleared
+before the resume.
 
 **Write.** A rollout needs its header, and `ordinal` must keep increasing across
 appends:

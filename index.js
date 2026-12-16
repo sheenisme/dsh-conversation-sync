@@ -930,12 +930,15 @@ export async function apply(ctx, config = {}) {
     // sees nothing in the tool — the exact complaint this fixes.
     if (binding.kind === 'codex') {
       const posix = machine?.kind === 'ssh'
-      await triggerCodexBackfill({
+      const backfill = await triggerCodexBackfill({
         exec: shellExecFor(transport, { posix }),
         rolloutPath: binding.externalPath,
         posix,
         logger,
       })
+      if (backfill.locked) {
+        note('warn', `${binding.name}: Codex 已在另一个应用/窗口打开这个会话；为避免 "This is open in another app" 冲突，已跳过刷新（文件本身已更新，关掉那边后重新同步即可）`)
+      }
       // Ask the tool whether the conversation it will show actually grew.
       //
       // This is the second half of the reported bug: the sync reported success
@@ -952,7 +955,9 @@ export async function apply(ctx, config = {}) {
       //
       // Cost control: only when this run actually appended something. A probe
       // on a no-op sync would spawn the binary for nothing.
-      if (codexExec && codexHome && codexThreadId && written > 0) {
+      // A thread held by another app-server was left untouched on purpose;
+      // probing it again would only repeat the same "not visible yet" noise.
+      if (codexExec && codexHome && codexThreadId && written > 0 && !backfill.locked) {
         try {
           const after = await queryCodexThread({ exec: codexExec, home: codexHome, threadId: codexThreadId })
           const visibility = describeVisibility({ before: codexProbe, after })

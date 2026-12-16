@@ -24,7 +24,8 @@ test('codexHomeOf(): finds the home a rollout belongs to, both separators', () =
   assert.equal(codexHomeOf('/Users/me/.codex/sessions/2026/12/06/rollout-x.jsonl'), '/Users/me/.codex')
   assert.equal(codexHomeOf('/sessions/2026/12/06/rollout-x.jsonl', { posix: true }), undefined, 'no home above the root')
   assert.equal(codexHomeOf('/home/dev/.codex/sessions/2026/12/rollout-x.jsonl', { posix: true }), undefined, 'not a date tail')
-  assert.equal(codexHomeOf('/home/dev/.codex/archived_sessions/rollout-x.jsonl', { posix: true }), undefined, 'not the sessions tree')
+  assert.equal(codexHomeOf('/home/dev/.codex/archived_sessions/rollout-x.jsonl', { posix: true }), '/home/dev/.codex', 'an archived rollout belongs to the same home')
+  assert.equal(codexHomeOf('/archived_sessions/rollout-x.jsonl', { posix: true }), undefined, 'no home above the root')
   assert.equal(codexHomeOf('/home/dev/.codex/sessions/2026/12/06/deep/nested/rollout.jsonl', { posix: true }), undefined)
   assert.equal(codexHomeOf('', { posix: true }), undefined)
   assert.equal(codexHomeOf(undefined), undefined)
@@ -33,7 +34,7 @@ test('codexHomeOf(): finds the home a rollout belongs to, both separators', () =
 test('triggerCodexBackfill(): resumes the rollout so Codex materialises its projection', async () => {
   const exec = recorder()
   const result = await triggerCodexBackfill({ exec, rolloutPath: ROLLOUT, posix: true })
-  assert.deepEqual(result, { attempted: true, listed: true, reason: 'listed' })
+  assert.deepEqual(result, { attempted: true, listed: true, locked: false, reason: 'listed' })
   assert.equal(exec.calls.length, 1)
   const { script, options } = exec.calls[0]
   assert.equal(options.timeoutMs, BACKFILL_TIMEOUT_MS)
@@ -75,8 +76,14 @@ test('triggerCodexBackfill(): resumes the rollout so Codex materialises its proj
   // a probe that reads the projection without the lock, a branch that only
   // resumes when that probe says empty, and no resume outside the branch.
   assert.match(script, /"method":"thread\/turns\/list"/, 'the projection is probed without taking the lock')
-  assert.match(script, /case "\$turns" in/, 'the probe result is branched on')
-  assert.match(script, /if \[ "\$need" = 1 \]; then[^\n]*"\$resume"/, 'the resume is inside the empty-projection branch')
+  // The probe result is compared with the number of turns the rollout on disk
+  // declares: a non-empty answer can still be STALE (Codex only advances the
+  // projection on resume), so "data non-empty" is not enough.
+  assert.match(script, /expected=\$\(grep -o '"type"\[\[:space:\]\]\*:\[\[:space:\]\]\*"task_started"'/, 'counts turns on disk')
+  assert.match(script, /got=\$\(printf '%s\\n' "\$turns" \| grep -o '"rootTurnId"' \| wc -l/, 'counts turns the probe returned')
+  assert.match(script, /if \[ "\$\{got:-0\}" -gt 0 \] && \[ "\$\{got:-0\}" -ge "\$\{expected:-0\}" \]; then need=0; fi/, 'only a current projection skips resume')
+  assert.match(script, /if \[ "\$need" = 1 \]; then[^\n]*"\$resume"/, 'the resume is inside the stale-projection branch')
+  assert.match(script, /already has an active writer'; then echo locked; exit 0; fi/, 'an active-writer refusal from resume is reported as locked')
   // And exactly once: a resume outside the branch is the blind resume this
   // replaced, which is what took the lock on every export.
   assert.strictEqual((script.match(/\$resume/g) ?? []).length, 1, 'the resume is sent from exactly one place')
@@ -97,6 +104,31 @@ test('triggerCodexBackfill(): resumes the rollout so Codex materialises its proj
   assert.match(script, /command -v timeout \|\| command -v gtimeout/, 'probes for the guard')
   assert.match(script, /if \[ -n "\$guard" \]; then "\$guard" 20 "\$bin" app-server; else "\$bin" app-server; fi/, 'runs without one')
   assert.doesNotMatch(script, /\| timeout 20/, 'a bare timeout is not portable')
+})
+
+test('triggerCodexBackfill(): preflights the writer lock and skips a thread held by another app', async () => {
+  // The reported bug: a DSH export resumed a thread that the desktop / VS Code
+  // instance already held open, and the UI then refused to open it with
+  // "This is open in another app". A non-blocking flock probe against
+  // `<home>/thread-writer-locks/<id>.lock` detects that BEFORE any resume.
+  const exec = recorder('locked')
+  const result = await triggerCodexBackfill({ exec, rolloutPath: ROLLOUT, posix: true })
+  assert.deepEqual(result, { attempted: true, listed: false, locked: true, reason: 'locked by another app' })
+  const { script } = exec.calls[0]
+  // The lock path is the thread's own, under the Codex home being written into.
+  assert.match(script, /lock="\$CODEX_HOME\/thread-writer-locks\/01a33333-1111-7ccc-8ddd-eeeeffff0009\.lock"/)
+  // `flock -n` is non-blocking; on a held lock it exits 1 and we bail out with
+  // `locked`, WITHOUT touching the rollout or sending a resume.
+  assert.match(script, /flock -n "\$lock" true 2>\/dev\/null/)
+  assert.match(script, /then echo locked; exit 0; fi/)
+  // The preflight must come before the header strip, so a held thread's file
+  // stays byte-for-byte untouched.
+  assert.ok(script.indexOf('flock -n') < script.indexOf('sub(/,[[:space:]]*"model_provider"'), 'lock check before strip')
+  // And before the resume pipeline itself.
+  const pipeline = script.split('\n').find(line => line.includes('out=$({'))
+  assert.ok(script.indexOf('flock -n') < script.indexOf(pipeline), 'lock check before the RPC pipeline')
+  // `flock` is absent on macOS local exports; the guard must not fail there.
+  assert.match(script, /command -v flock >\/dev\/null 2>&1 && \[ -f "\$lock" \]/, 'only probes where flock exists and the lock file exists')
 })
 
 test('triggerCodexBackfill(): the resume names the TARGET machine\'s provider, not one baked in at export', async () => {

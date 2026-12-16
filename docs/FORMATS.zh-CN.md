@@ -161,7 +161,11 @@ codex-cli 0.173/0.174 上实测：
 
 - `event_msg`/`task_started` —— 这条记录才**创建**轮次；没有它这个轮次根本不存在。它带
   `turn_id`、`root_turn_id` 和 `turn_attribution`。
-- `turn_context` —— Codex 恢复时使用的 cwd、审批策略和模型。
+- `turn_context` —— Codex 恢复时使用的 cwd、审批策略和模型。这个对象是严格反序列化的：0.177.4
+  实测，缺少 `model` / `permission_profile` 会记 `skipping unknown rollout line during projection …
+  missing field`，旧版写法里的 `collaboration_mode` 还会触发 `missing field settings`。写入器输出
+  最小可接受集合（`model`、`effort`、`summary`、`multi_agent_version`、`realtime_active` 与只读
+  根的托管 `permission_profile`），隔离 CODEX_HOME 中四轮全部投影且零跳过。
 - 用户的 `response_item` 消息，然后 `event_msg`/`item_completed`，`item.type` 为
   `"UserMessage"`，正文块用**小写** `text`。
 - 每个助手段落一条 `response_item` 消息，然后 `item_completed`，`item.type` 为
@@ -180,9 +184,13 @@ codex-cli 0.173/0.174 上实测：
 五种全部消失。`FileChange` 和 `WebSearch` 条目**确实**能投影出来，但对话正文才是重点，所以
 写入器不去猜工具条目的形状。
 
-**已知限制：投影缓存。** Codex 把轮次/条目投影缓存在 `thread_history_1.sqlite` 里。一个被
-**重写**、换上新 turn id 的 rollout，在被清掉该 thread 的缓存之前，Codex 会一直返回旧 id。
-正常的追加式使用不受影响，因为追加出来的轮次拿到的是全新 id，Codex 会自己收进去。
+**投影不是实时跟随 rollout 的。** Codex 把轮次/条目投影缓存在 `thread_history_1.sqlite` 里，
+只有 `thread/resume` 才会推进它。实测 0.177.4：向一个已有 1 轮的 rollout 追加 3 轮后，
+`thread/turns/list` 仍只返回旧的 1 轮，直到 resume 才变成 4 轮。因此回填脚本会数磁盘上
+`task_started` 的条数并与探针返回的 `rootTurnId` 条数比较——少于磁盘就 resume；resume 时若
+另一个 app-server 已持有该 thread（返回 `already has an active writer`），脚本输出 `locked`
+且不碰文件，插件给出告警而不是假装成功。被**重写**过（换新 turn id）的 rollout 同样要清掉该
+thread 的投影行再 resume。
 
 **写出。** rollout 需要头部，且 `ordinal` 在追加时要继续递增：
 
