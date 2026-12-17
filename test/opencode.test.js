@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { listOpenCodeSessions, readOpenCodeMessages, renderOpenCodeRecord } from '../lib/opencode.js'
+import { buildEvents } from '../lib/events.js'
 
 const require = createRequire(import.meta.url)
 const { DatabaseSync } = require('node:sqlite')
@@ -69,15 +70,23 @@ test('readOpenCodeMessages(): cursor advances and roles are normalized', async (
   ])
   try {
     const first = await readOpenCodeMessages({ file, sessionId: 'ses_a' })
-    assert.equal(first.records.length, 2)
+    // user, assistant (text + reasoning + advertised call), paired tool result
+    assert.equal(first.records.length, 3)
     assert.equal(first.records[0].role, 'user')
     assert.equal(first.records[0].text, 'one')
     const assistant = first.records[1]
     assert.equal(assistant.role, 'assistant')
-    assert.match(assistant.text, /two/)
-    assert.match(assistant.text, /\[thinking\] thinking hard/)
-    assert.match(assistant.text, /\[tool_call Bash\]/)
-    assert.match(assistant.text, /a\.txt/)
+    assert.equal(assistant.text, 'two')
+    assert.equal(assistant.meta.reasoning, 'thinking hard')
+    assert.equal(assistant.meta.calls.length, 1)
+    assert.equal(assistant.meta.calls[0].name, 'Bash')
+    assert.deepEqual(JSON.parse(assistant.meta.calls[0].arguments), { command: 'ls' })
+    const result = first.records[2]
+    assert.equal(result.role, 'tool')
+    assert.equal(result.meta.callId, assistant.meta.calls[0].id)
+    assert.equal(result.text, 'a.txt')
+    // flattened text blobs are gone: the tool round trip is structured
+    assert.doesNotMatch(assistant.text, /\[tool_call|\[thinking\]/)
 
     // resuming from the returned cursor yields nothing new
     const again = await readOpenCodeMessages({ file, sessionId: 'ses_a', fromSeq: first.cursor })
@@ -153,13 +162,50 @@ test('legacy layout (message + part) is readable', async () => {
     assert.match(sessions[0].preview, /legacy question/)
 
     const out = await readOpenCodeMessages({ file, sessionId: 'ses_old' })
-    assert.equal(out.records.length, 2)
+    assert.equal(out.records.length, 3)
     assert.equal(out.records[0].role, 'user')
     assert.equal(out.records[0].text, 'legacy question')
     assert.equal(out.records[1].role, 'assistant')
-    assert.match(out.records[1].text, /legacy answer/)
-    assert.match(out.records[1].text, /\[tool_call Bash\]/)
+    assert.equal(out.records[1].text, 'legacy answer')
+    assert.equal(out.records[1].meta.calls.length, 1)
+    assert.equal(out.records[1].meta.calls[0].name, 'Bash')
+    assert.equal(out.records[2].role, 'tool')
+    assert.equal(out.records[2].meta.callId, out.records[1].meta.calls[0].id)
+    assert.equal(out.records[2].text, 'x')
     assert.equal(out.cursor, 2)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('OpenCode records import as a real DSH reasoning + tool lifecycle', async () => {
+  const { file, dir } = await fixture([
+    { id: 'ses_e2e', title: 't', messages: [
+      { type: 'user', data: { text: 'list files' } },
+      { type: 'assistant', data: { content: [
+        { type: 'reasoning', text: 'I should run ls.' },
+        { type: 'text', text: 'Let me look.' },
+        { type: 'tool', callID: 'call_oc_1', name: 'bash', state: { status: 'completed', input: { command: 'ls' }, content: 'a.txt' } },
+      ] } },
+    ] },
+  ])
+  try {
+    const { records } = await readOpenCodeMessages({ file, sessionId: 'ses_e2e' })
+    let n = 0
+    const events = buildEvents(records, { createId: () => `id-${++n}` })
+    const assistant = events.find(event => event.type === 'assistant/message')
+    assert.deepEqual(assistant.data.message.content.map(block => block.type), ['reasoning', 'text', 'tool-call'])
+    assert.equal(assistant.data.message.content[0].text, 'I should run ls.')
+    assert.equal(assistant.data.message.content[2].id, 'call_oc_1')
+    const call = events.find(event => event.type === 'tool/call')
+    const result = events.find(event => event.type === 'tool/result')
+    assert.equal(call.data.callId, 'call_oc_1')
+    assert.equal(call.data.name, 'bash')
+    assert.equal(result.data.message.toolCallId, 'call_oc_1')
+    assert.equal(result.data.message.role, 'tool')
+    assert.equal(result.data.message.content[0].text, 'a.txt')
+    assert.deepEqual(result.sourceEventSeqs, [call.seq])
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

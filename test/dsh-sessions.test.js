@@ -233,9 +233,11 @@ test('readDshSessionExchanges(): the answer is exported, not the reasoning', asy
   assert.deepEqual(exchanges.map(e => e.text), ['蓝鲸-42。'])
 })
 
-test('readDshSessionExchanges(): reasoning is the fallback when a step said nothing', async () => {
-  // An interrupted step has reasoning but no answer; dropping it entirely would
-  // leave a hole in the transcript where the model did think.
+test('readDshSessionExchanges(): reasoning is kept separate from the visible answer', async () => {
+  // An interrupted step has reasoning but no answer. It is carried as
+  // `reasoning` (so Claude can show it as thinking and Antigravity as
+  // `thinking`) and never promoted to visible text: exporting it as the reply
+  // showed the model's internal monologue as the assistant's answer.
   const events = [{
     seq: 1,
     time: 1,
@@ -244,7 +246,21 @@ test('readDshSessionExchanges(): reasoning is the fallback when a step said noth
   }]
   const { persistence, sessions } = facade({ s1: events })
   const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
-  assert.deepEqual(exchanges.map(e => e.text), ['still thinking'])
+  assert.deepEqual(exchanges.map(e => e.text), [''])
+  assert.deepEqual(exchanges.map(e => e.reasoning), ['still thinking'])
+})
+
+test('readDshSessionExchanges(): an answer keeps its reasoning beside it, not inside it', async () => {
+  const events = [{
+    seq: 1,
+    time: 1,
+    type: 'assistant/message',
+    data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: 'weighing options' }, { type: 'text', text: 'the answer' }] } },
+  }]
+  const { persistence, sessions } = facade({ s1: events })
+  const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
+  assert.equal(exchanges[0].text, 'the answer')
+  assert.equal(exchanges[0].reasoning, 'weighing options')
 })
 
 test('readDshSessionExchanges(): harness context in the user seat is not a user turn', async () => {

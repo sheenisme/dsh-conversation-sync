@@ -53,8 +53,10 @@
 - 工具结果作为一行返回，其 `type` 是 `user`，内容是带 `tool_use_id` 的 `tool_result` 块。并行调用时**一行里可能有多个块**，所以解析器返回数组。
 - `parentUuid` 把各行串成链，会话第一行为 `null`。侧链（`isSidechain`）是子代理的碎话，会被保留但不当作主回合。
 - 带 `dshSyncId` 的行是我们自己写回的，直接跳过，所以导出过的文件不会被当成新内容再次导入。
+- `isMeta: true` 的 user 行是宿主塞进转录的非提问内容（上下文回执、后台命令输出、skill 正文）。它们**不开新回合**，直接跳过；旧行为把它当提问，会在工具循环中间凭空切出一个新回合。
+- `thinking` 块读成独立的 `reasoning`，不再拼成 `[thinking] …` 混进正文；只有思考没有正文的步骤也不会把思考当成回复。
 
-**写出。** 每个交换写一行，并串成链：
+**写出。** 首次写出时先写 `mode`、`permission-mode` 两行头（与真实转录一致，追加时不重复），每个交换写一行并串成链；有标题时在首个 user 行之后写 `custom-title`（Claude Code 的改名载体，`dshTitle` 只是我们自己的字段，CLI 不认）：
 
 ```
 {"parentUuid":null,"isSidechain":false,"type":"user",
@@ -63,14 +65,14 @@
  "dshSyncId":"…","dshTitle":"…"}
 ```
 
-助手行额外带 `message.model` 和 `stop_reason`（调用过工具是 `tool_use`，否则 `end_turn`），以及 `tool_use` 块。它的结果输出为一行 `type:"user"`、内含 `tool_result` 块 —— 与 CLI 自己的写法一致。`cwd` 是必需的，缺了它 CLI 打不开这个文件。
+助手行额外带 `message.model` 和 `stop_reason`（调用过工具是 `tool_use`，否则 `end_turn`），以及 `tool_use` 块；有推理时在正文前写 `{type:'thinking', thinking, signature:''}`。它的结果输出为一行 `type:"user"`、内含 `tool_result` 块 —— 与 CLI 自己的写法一致。`cwd` 是必需的，缺了它 CLI 打不开这个文件。
 
 ## Codex CLI
 
 **读取。** 每行都是 `{timestamp, ordinal, type, payload}`，第一行是 `session_meta`。对话内容在 `response_item` 行里：
 
 - `message` —— `{role, content:[{type:'input_text'|'output_text', text}]}`。`role:"developer"` 装的是系统提示，不是用户回合。
-- `reasoning` —— 可读部分在 `summary`；`encrypted_content` 是不透明数据，只忽略、不当正文存储。
+- `reasoning` —— 可读部分在 `summary`；`encrypted_content` 是不透明数据，只忽略、不当正文存储。Codex 把 reasoning 写在它所属的助手步骤**之前**，所以它先进缓冲，等下一步助手消息（或只有工具调用的步骤）开启时作为 `{type:'reasoning'}` 块挂上去；不再自造一条 `[reasoning] …` 助手消息。
 - `function_call` / `custom_tool_call` —— `call_id`、`name`、`arguments`（或 `input`）。
 - `function_call_output` / `custom_tool_call_output` —— 同一个 `call_id`，正文在 `output`。
 
@@ -235,13 +237,17 @@ thread 的投影行再 resume。
 | --- | --- | --- |
 | `USER_EXPLICIT` / `USER_INPUT` | 用户回合 | 保留 |
 | `MODEL` / `PLANNER_RESPONSE` | 模型回复，`tool_calls` 挂在上面 | 保留 |
-| `MODEL` / `GENERIC` | 框架步骤日志 | 丢弃 |
+| `MODEL` / `GENERIC` status `DONE` | 最早一个未决工具调用的结果（不带 id，按 FIFO 配对） | 保留为工具结果 |
+| `MODEL` / `GENERIC` status `RUNNING` | 进度噪音 | 丢弃 |
 | `SYSTEM` / `SYSTEM_MESSAGE` | 运行时提示 | 丢弃 |
+| `SYSTEM` / `ERROR_MESSAGE` | 失败步骤 | 保留为 `[error] …` 助手步骤 |
 | 任意 / `CHECKPOINT` | 压缩标记 | 丢弃 |
+
+`PLANNER_RESPONSE` 的 `thinking` 读成 `reasoning`，`content` 是正文；`tool_calls[].args`（或 `arguments`）里常是一层 JSON 引号包着的字符串，会解开一层再写成工具参数。没有未决调用的 `GENERIC` 行是框架步骤日志，丢弃；新用户回合会清空上一回合没等到结果的未决调用。旧写法 `SYSTEM` / `TOOL_RESULT` + `call_id` 也继续识别，保证历史导出可回读。
 
 用户正文被包在 `<USER_REQUEST>…</USER_REQUEST>` 里，后面还跟着 `<ADDITIONAL_METADATA>` 块；两者都会被剥掉，这样标题和预览显示的是人真正打的字。`created_at` 是 RFC3339。
 
-**写出。** `step_index` 递增，`source`/`type` 用同样的组合，用户正文重新包上，工具调用作为模型步骤上的 `tool_calls`，工具输出作为 `SYSTEM` 步骤。
+**写出。** `step_index` 递增，`source`/`type` 用同样的组合，用户正文重新包上，有推理时在模型步骤写 `thinking`，工具调用作为模型步骤上的 `tool_calls`（`{name, args}`），工具输出作为 `SYSTEM` / `TOOL_RESULT` 步骤（带 `call_id`，本插件可回读；真实 2.40 的 `GENERIC` / `DONE` 形态也已兼容导入）。
 
 ## Gemini CLI
 
@@ -322,6 +328,8 @@ Codex 从 0.2.x 起会把闲置的 rollout 就地压掉：文件名变成 `rollo
 OpenCode 把会话存在 SQLite 里而不是 JSONL，且市面上有两种 schema：`session` + `session_message`，以及更旧的 `session_v2` + `message` + `part`。插件把数据库（连同 `-wal`/`-shm`）复制到临时目录后只读打开，正在运行的 OpenCode 不会与它争用。
 
 OpenCode **只能导入**。从插件往活的 SQLite 里写有损坏风险，所以导出到 OpenCode 会直接拒绝并说明原因，而不是硬写。
+
+读取时保留结构，不再把一条助手消息压平成一段文字：`text` 块是正文，`reasoning` 块进 `reasoning`，`tool` 块拆成一条 `assistant.meta.calls` 里的调用（`id` 取 `callID`，参数取 `state.input`）加一条紧跟其后的 `role:'tool'` 结果（正文取 `state.content`/`state.output`/`state.error`，`status:'error'` 标错）。导入 DSH 后就是真正的 `tool-call` 广告块 + `tool/call` → `tool/result` 生命周期；旧行为把 `[thinking]`、`[tool_call]`、`[tool_result]` 全拼进正文，续聊时模型看到的是关于工具的散文。`file`/`patch`/`subtask` 块写成 `[image: …]`/`[patch: N files]`/`[subtask: …]` 占位文本（图片字节不搬运）；`system`/`shell`/`skill`/`synthetic` 行不是对话，跳过。旧版 `message` + `part` 布局同样走结构化转换。
 
 ## 通用 JSONL 与 DeepSeek 导出
 

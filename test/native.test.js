@@ -30,17 +30,22 @@ const exchanges = [
   { seq: 4, time: 1_700_000_003_000, role: 'assistant', text: 'Two files.' },
 ]
 
-const parseAll = async (kind, text) => {
+const parseAll = async (kind, text, options = {}) => {
   const transport = memory({ '/tmp/x.jsonl': text })
-  const delta = await readJsonlDelta(transport, '/tmp/x.jsonl', kind, { offset: 0, pending: '' })
+  const delta = await readJsonlDelta(transport, '/tmp/x.jsonl', kind, { offset: 0, pending: '' }, options)
   return delta.records
 }
 
 test('claude: native lines carry the envelope the CLI itself writes', () => {
   const text = renderSessionLines('claude', exchanges, { sessionId: 'sess-1', title: 'Demo', cwd: '/work' })
   const lines = text.trim().split('\n').map(line => JSON.parse(line))
-  assert.equal(lines.length, 4)
-  const [user, assistant, result, answer] = lines
+  assert.equal(lines.length, 7)
+  assert.equal(lines[0].type, 'mode')
+  assert.equal(lines[1].type, 'permission-mode')
+  const [user, title, assistant, result, answer] = lines.slice(2)
+  assert.equal(title.type, 'custom-title')
+  assert.equal(title.customTitle, 'Demo')
+  assert.equal(title.sessionId, 'sess-1')
   // parentUuid chains every line to the previous one, first is null
   assert.equal(user.parentUuid, null)
   assert.equal(assistant.parentUuid, user.uuid)
@@ -395,4 +400,69 @@ test('codex: the rollout header carries the UUID from the file name, not the DSH
     withHeader: true,
   }).split('\n').filter(Boolean).map(line => JSON.parse(line))
   assert.equal(fallback.payload.id, 'session-c6529565-69a0-4799-b5f5-4ecf47b6435f')
+})
+
+test('codex: a tool-only assistant step still exports its function_call', () => {
+  // Regression: `if (!step.text) continue` skipped the whole step, so a DSH
+  // tool round trip exported to Codex lost every call while the following
+  // function_call_output stayed behind, pointing at a call Codex never saw.
+  const text = renderSessionLines('codex', [
+    exchanges[0],
+    { seq: 2, time: 1_700_000_001_000, role: 'assistant', text: '', calls: [{ id: 'call_1', name: 'Bash', arguments: '{"command":"ls"}' }] },
+    exchanges[2],
+    exchanges[3],
+  ], { sessionId: 'sess-1', title: 'Demo', cwd: '/work' })
+  const rows = text.trim().split('\n').map(line => JSON.parse(line))
+  const items = rows.filter(row => row.type === 'response_item').map(row => row.payload)
+  const call = items.find(item => item.type === 'function_call')
+  const output = items.find(item => item.type === 'function_call_output')
+  assert.ok(call, 'function_call must be present')
+  assert.equal(call.call_id, 'call_1')
+  assert.equal(call.name, 'Bash')
+  assert.equal(call.arguments, '{"command":"ls"}')
+  assert.ok(output)
+  assert.equal(output.call_id, 'call_1')
+  // no fabricated assistant message for the empty-text step
+  assert.equal(items.filter(item => item.type === 'message' && item.role === 'assistant').length, 1)
+})
+
+test('claude: reasoning exports as a thinking block ahead of the answer', async () => {
+  const withReasoning = [
+    exchanges[0],
+    { ...exchanges[1], reasoning: 'Let me check the directory.' },
+    exchanges[2],
+    { ...exchanges[3], reasoning: 'That answers it.' },
+  ]
+  const text = renderSessionLines('claude', withReasoning, { sessionId: 'sess-1', title: 'Demo', cwd: '/work' })
+  const rows = text.trim().split('\n').map(line => JSON.parse(line))
+  const assistant = rows.find(row => row.type === 'assistant' && row.message.content.some(b => b.type === 'text'))
+  assert.deepEqual(assistant.message.content[0], { type: 'thinking', thinking: 'Let me check the directory.', signature: '' })
+  assert.equal(assistant.message.content[1].type, 'text')
+  // our parser round-trips it as reasoning, not as visible text
+  const parsed = await parseAll('claude', text, { freshSession: true })
+  const back = parsed.find(record => record.role === 'assistant' && record.text.includes('I will run ls.'))
+  assert.equal(back.text, 'I will run ls.')
+  assert.equal(back.meta.reasoning, 'Let me check the directory.')
+})
+
+test('antigravity: thinking exports as `thinking` and round-trips without becoming content', async () => {
+  const withReasoning = [
+    exchanges[0],
+    { ...exchanges[1], reasoning: 'I should list first.' },
+    exchanges[2],
+    { ...exchanges[3], reasoning: 'Two files are there.' },
+  ]
+  const text = renderSessionLines('antigravity', withReasoning, { sessionId: 'sess-1', title: 'Demo', cwd: '/work' })
+  const rows = text.trim().split('\n').map(line => JSON.parse(line))
+  const model = rows.find(row => row.type === 'PLANNER_RESPONSE')
+  assert.equal(model.content, 'I will run ls.')
+  assert.equal(model.thinking, 'I should list first.')
+  const parsed = await parseAll('antigravity', text, { freshSession: true })
+  const back = parsed.find(record => record.role === 'assistant' && record.text === 'I will run ls.')
+  assert.equal(back.meta.reasoning, 'I should list first.')
+  // tool_calls written with `args` are read back as real arguments, not the whole object
+  assert.deepEqual(JSON.parse(back.meta.calls[0].arguments), { command: 'ls' })
+  const result = parsed.find(record => record.role === 'tool' && record.meta?.callId === 'call_1')
+  assert.ok(result, 'tool result must stay structured')
+  assert.match(result.text, /README\.md/)
 })

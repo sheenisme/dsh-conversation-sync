@@ -45,14 +45,23 @@ test('fixture claude: user turn, tool round trip, assistant answer', async () =>
   assert.equal(new Set(events.filter(e => e.type === 'turn/start').map(e => e.data.turn)).size, 1)
 })
 
-test('fixture codex: reasoning becomes a message, function call pairs with its output', async () => {
-  const { delta, messages } = await importFixture('codex', 'codex-basic')
+test('fixture codex: reasoning rides on the assistant step, function call pairs with its output', async () => {
+  const { delta, events, messages } = await importFixture('codex', 'codex-basic')
   assert.equal(delta.records.length, 5)
+  // reasoning is no longer its own assistant message: the visible messages are
+  // only the question and the answer, and the reasoning block sits inside the
+  // assistant message that followed it.
   assert.deepEqual(messages.map(m => m.text.split('\n')[0]), [
     'Show the git status.',
-    '[reasoning] Need to inspect the working tree.',
     'The tree is clean on main.',
   ])
+  // the reasoning precedes the tool-call step, so it rides on that step's
+  // assistant message ahead of the advertised tool-call
+  const assistants = events.filter(e => e.type === 'assistant/message')
+  assert.equal(assistants.length, 2)
+  assert.deepEqual(assistants[0].data.message.content[0], { type: 'reasoning', text: 'Need to inspect the working tree.' })
+  assert.equal(assistants[0].data.message.content[1].type, 'tool-call')
+  assert.deepEqual(assistants[1].data.message.content, [{ type: 'text', text: 'The tree is clean on main.' }])
   assert.ok(delta.records.some(r => r.role === 'tool' && r.meta?.callId === 'call_1'))
 })
 
@@ -106,6 +115,10 @@ test('fixture antigravity: USER_REQUEST wrapper stripped, harness noise filtered
     'The build script bundles with esbuild.',
   ])
   assert.ok(!messages.some(m => /<USER_REQUEST>|ADDITIONAL_METADATA|system noise/.test(m.text)))
+  // thinking is carried as reasoning, never glued in front of the visible reply
+  const assistant = delta.records.find(record => record.role === 'assistant')
+  assert.equal(assistant.meta.reasoning, 'Read package.json first.')
+  assert.equal(assistant.text, 'The build script bundles with esbuild.')
 })
 
 test('every fixture imports as a contiguous seq run starting at 0', async () => {

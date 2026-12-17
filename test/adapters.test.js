@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { textOf, adapterFor, readJsonlDelta, renderExternalLine, titleFromLine } from '../lib/adapters.js'
 import { memoryTransport } from './helpers.js'
+import { buildEvents } from '../lib/events.js'
 
 const meta = { byteOffset: 0 }
 
@@ -80,7 +81,10 @@ test('Codex: message, reasoning, function_call + output pairing', () => {
     type: 'response_item', ordinal: 1,
     payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'thinking' }] },
   }), meta)
-  assert.equal(reasoning.text, '[reasoning] thinking')
+  // reasoning is its own record kind: events.js attaches it to the assistant
+  // step that follows as a reasoning block instead of an invented assistant message
+  assert.equal(reasoning.role, 'reasoning')
+  assert.equal(reasoning.text, 'thinking')
 
   const call = parse(JSON.stringify({
     type: 'response_item', ordinal: 2,
@@ -409,4 +413,94 @@ test('Kimi: user, assistant with tool call, and its result', () => {
 test('Kimi: a metadata line produces no record', () => {
   const parse = adapterFor('kimi').parse
   assert.equal(parse(JSON.stringify({ type: 'metadata', protocol_version: 1 }), meta), undefined)
+})
+
+test('Claude: isMeta user rows never open a turn; thinking stays out of the text', () => {
+  const parse = adapterFor('claude').parse
+  const metaRow = parse(JSON.stringify({
+    type: 'user', isMeta: true, uuid: 'u0', parentUuid: null, sessionId: 's1',
+    message: { role: 'user', content: 'Caveat: local command output' },
+  }), meta)
+  assert.equal(metaRow, undefined)
+  const assistant = parse(JSON.stringify({
+    type: 'assistant', uuid: 'a1', parentUuid: 'u1', sessionId: 's1',
+    message: { role: 'assistant', id: 'm1', content: [
+      { type: 'thinking', thinking: 'checking files' },
+      { type: 'text', text: 'here is the answer' },
+    ] },
+  }), meta)
+  assert.equal(assistant.role, 'assistant')
+  assert.equal(assistant.text, 'here is the answer')
+  assert.equal(assistant.meta.reasoning, 'checking files')
+  assert.doesNotMatch(assistant.text, /\[thinking\]|checking files/)
+})
+
+test('Antigravity: GENERIC DONE pairs FIFO with calls, RUNNING noise and harness rows are skipped', () => {
+  const parse = adapterFor('antigravity').parse
+  const localMeta = { byteOffset: 0 }
+  const row = value => parse(JSON.stringify(value), localMeta)
+  const model = row({
+    step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-01-01T00:00:00Z',
+    content: 'Let me run two commands.', thinking: 'plan first',
+    tool_calls: [
+      { name: 'run_command', args: { CommandLine: '"ls -la"', Cwd: '"/work"', WaitMs: '"0"' } },
+      { name: 'read_file', args: { Path: '"/work/README.md"' } },
+    ],
+  })
+  assert.equal(model.text, 'Let me run two commands.')
+  assert.equal(model.meta.reasoning, 'plan first')
+  assert.equal(model.meta.calls.length, 2)
+  assert.deepEqual(JSON.parse(model.meta.calls[0].arguments), { CommandLine: 'ls -la', Cwd: '/work', WaitMs: '0' })
+  assert.deepEqual(JSON.parse(model.meta.calls[1].arguments), { Path: '/work/README.md' })
+
+  const progress = row({ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', content: 'working...' })
+  assert.equal(progress, undefined)
+  const harness = row({ step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: 'harness bookkeeping' })
+  assert.equal(harness, undefined)
+  const checkpoint = row({ step_index: 4, source: 'MODEL', type: 'CHECKPOINT', content: 'compaction marker' })
+  assert.equal(checkpoint, undefined)
+
+  const first = row({ step_index: 5, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'total 12\nREADME.md' })
+  assert.equal(first.role, 'tool')
+  assert.equal(first.meta.callId, model.meta.calls[0].id)
+  assert.match(first.text, /README\.md/)
+  const second = row({ step_index: 6, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: '# readme' })
+  assert.equal(second.meta.callId, model.meta.calls[1].id)
+
+  const error = row({ step_index: 7, source: 'SYSTEM', type: 'ERROR_MESSAGE', content: 'command failed' })
+  assert.equal(error.role, 'assistant')
+  assert.equal(error.text, '[error] command failed')
+
+  // a new user turn clears calls that never got a result
+  const nextUser = row({ step_index: 8, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>\nnext\n</USER_REQUEST>' })
+  assert.equal(nextUser.text, 'next')
+  assert.equal(row({ step_index: 9, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'orphan output' }), undefined)
+})
+
+
+
+test('Antigravity: thinking, FIFO tool results and calls build one valid DSH step', () => {
+  const parse = adapterFor('antigravity').parse
+  const localMeta = { byteOffset: 0 }
+  const lines = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-01-01T00:00:00Z', content: '<USER_REQUEST>\nlist files\n</USER_REQUEST>' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-01-01T00:00:01Z', content: 'Running ls.', thinking: 'I will inspect the directory.', tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls"', Cwd: '"/work"' } }] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-01-01T00:00:02Z', content: 'README.md' },
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-01-01T00:00:03Z', content: 'Only README.md.' },
+  ]
+  const records = lines.map(line => parse(JSON.stringify(line), localMeta))
+  let n = 0
+  const events = buildEvents(records, { createId: () => `id-${++n}` })
+  const assistant = events.find(event => event.type === 'assistant/message')
+  assert.deepEqual(assistant.data.message.content.map(block => block.type), ['reasoning', 'text', 'tool-call'])
+  assert.equal(assistant.data.message.content[0].text, 'I will inspect the directory.')
+  assert.deepEqual(JSON.parse(assistant.data.message.content[2].arguments), { CommandLine: 'ls', Cwd: '/work' })
+  const call = events.find(event => event.type === 'tool/call')
+  const result = events.find(event => event.type === 'tool/result')
+  assert.equal(result.data.message.toolCallId, call.data.callId)
+  assert.equal(result.data.message.content[0].text, 'README.md')
+  assert.deepEqual(result.sourceEventSeqs, [call.seq])
+  const assistants = events.filter(event => event.type === 'assistant/message')
+  assert.equal(assistants.length, 2)
+  assert.deepEqual(assistants[1].data.message.content, [{ type: 'text', text: 'Only README.md.' }])
 })

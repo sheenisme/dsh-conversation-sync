@@ -72,8 +72,19 @@ an array of blocks: `text`, `thinking`, `tool_use`, `tool_result`, `image`.
   the main turn.
 - A line matching `dshSyncId` is our own write-back and is skipped, so a file we
   exported is never re-imported as new content.
+- A user row with `isMeta: true` is host-injected material (context receipts,
+  background command output, skill bodies), not a question. It never opens a
+  turn and is skipped; the old behaviour opened a fresh DSH turn in the middle
+  of a tool loop.
+- `thinking` blocks become a separate `reasoning` value instead of being glued
+  into the text as `[thinking] …`; a thinking-only step is no longer exported
+  as if the monologue were the reply.
 
-**Write.** One line per exchange, chained:
+**Write.** On the first write two header lines (`mode`, `permission-mode`) are
+emitted, matching real transcripts and not repeated on appends. Each exchange is
+one chained line; when a title is known a `custom-title` record follows the
+first user line (the carrier Claude Code reads on rename — `dshTitle` is our own
+field and the CLI ignores it):
 
 ```
 {"parentUuid":null,"isSidechain":false,"type":"user",
@@ -83,9 +94,11 @@ an array of blocks: `text`, `thinking`, `tool_use`, `tool_result`, `image`.
 ```
 
 An assistant line adds `message.model` and `stop_reason` (`tool_use` when it
-called something, `end_turn` otherwise) plus the `tool_use` blocks. Its results
-go out as a `type:"user"` line holding a `tool_result` block — exactly how the
-CLI records them. `cwd` is required: without it the CLI cannot reopen the file.
+called something, `end_turn` otherwise) plus the `tool_use` blocks, and a
+`{type:'thinking', thinking, signature:''}` block ahead of the answer when
+reasoning exists. Its results go out as a `type:"user"` line holding a
+`tool_result` block — exactly how the CLI records them. `cwd` is required:
+without it the CLI cannot reopen the file.
 
 ## Codex CLI
 
@@ -95,7 +108,11 @@ CLI records them. `cwd` is required: without it the CLI cannot reopen the file.
 - `message` — `{role, content:[{type:'input_text'|'output_text', text}]}`.
   `role:"developer"` carries the system prompt and is not a user turn.
 - `reasoning` — `summary` is the readable part; `encrypted_content` is opaque
-  and is ignored rather than stored as text.
+  and is ignored rather than stored as text. Codex writes a reasoning item
+  BEFORE the assistant step it belongs to, so it is buffered and attached as a
+  `{type:'reasoning'}` block to the next assistant-bearing step (including a
+  tool-call-only step); it is no longer turned into an extra `[reasoning] …`
+  assistant message.
 - `function_call` / `custom_tool_call` — `call_id`, `name`, `arguments` (or
   `input`).
 - `function_call_output` / `custom_tool_call_output` — same `call_id`, `output`.
@@ -316,17 +333,29 @@ created_at, content, thinking, model, tool_calls, tokens}`.
 | --- | --- | --- |
 | `USER_EXPLICIT` / `USER_INPUT` | the user's turn | yes |
 | `MODEL` / `PLANNER_RESPONSE` | the model's reply, `tool_calls` on it | yes |
-| `MODEL` / `GENERIC` | harness step log | no |
+| `MODEL` / `GENERIC` status `DONE` | result of the earliest unanswered call (no id, paired FIFO) | kept as tool result |
+| `MODEL` / `GENERIC` status `RUNNING` | progress noise | no |
 | `SYSTEM` / `SYSTEM_MESSAGE` | runtime notice | no |
+| `SYSTEM` / `ERROR_MESSAGE` | failed step | kept as an `[error] …` assistant step |
 | anything / `CHECKPOINT` | compaction marker | no |
+
+`thinking` on a `PLANNER_RESPONSE` is read as `reasoning`; `content` is the
+visible reply. `tool_calls[].args` (or `arguments`) often wraps each value in a
+JSON-quoted string, which is unquoted one level before becoming tool arguments.
+A `GENERIC` row with no unanswered call is a harness log and is dropped; a new
+user turn clears pending calls left over from the previous one. The legacy
+`SYSTEM` / `TOOL_RESULT` + `call_id` shape is still recognised so older exports
+stay readable.
 
 User text is wrapped in `<USER_REQUEST>…</USER_REQUEST>` with an
 `<ADDITIONAL_METADATA>` block appended; both are stripped so the title and
 preview show what the person actually typed. `created_at` is RFC3339.
 
 **Write.** Ascending `step_index`, the same `source`/`type` pairs, user text
-re-wrapped, tool calls as `tool_calls` on the model step and tool output as a
-`SYSTEM` step.
+re-wrapped, `thinking` on the model step when reasoning exists, tool calls as
+`tool_calls` (`{name, args}`) on the model step and tool output as a `SYSTEM` /
+`TOOL_RESULT` step with `call_id` (readable by this plugin; real Antigravity
+2.40's `GENERIC` / `DONE` shape is accepted on import as well).
 
 ## Gemini CLI
 
@@ -426,6 +455,19 @@ directory and opens it read-only, so a running OpenCode never contends with us.
 OpenCode is **import only**. Writing into a live SQLite file from a plugin risks
 corrupting it, so an export to an OpenCode source is refused with that reason
 rather than attempted.
+
+Reading keeps the structure instead of flattening an assistant message into a
+blob: `text` blocks are the answer, `reasoning` blocks become `reasoning`, and a
+`tool` block becomes an advertised call in `assistant.meta.calls` (id from
+`callID`, arguments from `state.input`) followed by a `role:'tool'` result
+record (text from `state.content`/`state.output`/`state.error`, `isError` when
+`status:'error'`). In DSH that is a real `tool-call` block plus the
+`tool/call` → `tool/result` lifecycle; the old reader produced prose like
+`[tool_call bash] …` that the model only read as text. `file`/`patch`/`subtask`
+parts degrade to `[image: …]` / `[patch: N files]` / `[subtask: …]`
+placeholders (image bytes are not moved); `system`/`shell`/`skill`/`synthetic`
+rows are not dialogue and are skipped. The legacy `message` + `part` layout goes
+through the same structured conversion.
 
 ## Generic JSONL and DeepSeek export
 
