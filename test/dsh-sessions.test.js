@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, dshSessionExists, inspectDshLog, countDshEvents } from '../lib/dsh-sessions.js'
+import { listDshSessions, listDshSessionBasics, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, dshSessionExists, inspectDshLog, countDshEvents } from '../lib/dsh-sessions.js'
 
 /** Minimal in-memory persistence/session facade for one or more logs. */
 function facade(logs, { failStat = false, failOpen = false, title } = {}) {
@@ -283,4 +283,64 @@ test('readDshSessionExchanges(): a message with no source still counts as the us
   const { persistence, sessions } = facade({ s1: [userMessage(0, 'old log question')] })
   const exchanges = await readDshSessionExchanges({ persistence, sessions, sessionId: 's1', strict: true })
   assert.deepEqual(exchanges.map(e => e.text), ['old log question'])
+})
+
+test('listDshSessionBasics(): paints from snapshots without opening any log', async () => {
+  const { persistence, sessions } = facade({ s1: [userMessage(0, 'hello')] })
+  let opened = 0
+  const originalOpen = persistence.open
+  persistence.open = async (...args) => { opened++; return originalOpen(...args) }
+  const rows = await listDshSessionBasics({ persistence, sessions })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].id, 's1')
+  assert.equal(rows[0].pending, true, 'an uncached row is a placeholder until the full listing resolves it')
+  assert.equal(opened, 0, 'the first paint must not read session logs')
+})
+
+test('listDshSessions(): unchanged snapshots reuse the cached row without re-opening the log', async () => {
+  const store = { s1: [userMessage(0, 'first question'), assistantMessage(1, 'first answer')] }
+  let opened = 0
+  const persistence = {
+    async list() {
+      return [{ id: 's1', header: { id: 's1', createdAt: 1000, cwd: '/w' }, eventCount: store.s1.length, revision: 7, sizeBytes: 123 }]
+    },
+    async open(id) {
+      opened++
+      return {
+        async read(offset = 0, length = Number.MAX_SAFE_INTEGER) { return { events: store.s1.slice(offset, offset + length) } },
+        async close() {},
+      }
+    },
+  }
+  const sessions = { get: () => undefined }
+  const cache = { version: 1, entries: {} }
+  const progress = []
+  const first = await listDshSessions({ persistence, sessions, cache, onProgress: p => progress.push(p) })
+  assert.equal(opened, 1)
+  assert.equal(first[0].count, 2)
+  assert.equal(first[0].preview, 'first question\nfirst answer')
+  assert.ok(cache.entries.s1, 'the read row is cached under its snapshot fingerprint')
+  assert.deepEqual(progress.at(-1), { done: 1, total: 1 })
+
+  // Second listing, same revision: cache hit, zero log reads.
+  const second = await listDshSessions({ persistence, sessions, cache })
+  assert.equal(opened, 1, 'an unchanged snapshot must not re-open its log')
+  assert.deepEqual(second, first)
+
+  // Revision changes: only the changed session is read again.
+  store.s1.push(userMessage(2, 'follow-up'))
+  persistence.list = async () => [{ id: 's1', header: { id: 's1', createdAt: 1000, cwd: '/w' }, eventCount: 3, revision: 8, sizeBytes: 200 }]
+  const third = await listDshSessions({ persistence, sessions, cache })
+  assert.equal(opened, 2)
+  assert.equal(third[0].count, 3)
+  assert.equal(cache.entries.s1.fingerprint, 'r:8')
+})
+
+test('listDshSessions(): the fast basics pass uses cached rows for matching snapshots', async () => {
+  const { persistence, sessions } = facade({ s1: [userMessage(0, 'hello')] })
+  const cache = { version: 1, entries: { s1: { fingerprint: 'r:1', row: { id: 's1', title: 'Cached title', createdAt: 1000, count: 1, preview: 'hello', source: 'dsh' } } } }
+  persistence.list = async () => [{ id: 's1', header: { id: 's1', createdAt: 1000 }, eventCount: 1, revision: 1 }]
+  const rows = await listDshSessionBasics({ persistence, sessions, cache })
+  assert.equal(rows[0].title, 'Cached title')
+  assert.equal(rows[0].pending, undefined)
 })

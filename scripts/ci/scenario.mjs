@@ -622,15 +622,18 @@ const scenarios = {
     const format = FORMATS[0]
     const { row, binding } = await importFile(rpc, args, format)
 
-    // A fresh binding is automatic and checked, on an hourly cadence: it keeps
-    // itself current without hammering a remote host every couple of seconds,
-    // and it is ready to sync by hand straight away.
+    // A fresh binding is checked and its status refresh runs hourly. The
+    // hourly cadence only re-compares the two sides; it must never sync. The
+    // machine scan has its own independent 24-hour preference.
     const listed = await rpc({ action: 'bindings' })
     const stored = (listed.bindings ?? []).find(item => item.id === binding.id)
     assert(stored, `the binding disappeared: ${JSON.stringify(listed.bindings)}`)
-    assert(stored.autoSync === true, `a new binding is manual by default: ${JSON.stringify(stored)}`)
+    assert(stored.autoSync !== true, `background auto-sync must be off: ${JSON.stringify(stored)}`)
     assert(stored.pollMs === 3_600_000, `a new binding does not default to an hourly refresh: ${JSON.stringify(stored)}`)
     assert(stored.checked !== false, `a new binding starts unchecked: ${JSON.stringify(stored)}`)
+    const prefs = await rpc({ action: 'preferences' })
+    assert(prefs.preferences?.bindingRefreshHours === 1, `binding status refresh does not default to 1h: ${JSON.stringify(prefs)}`)
+    assert(prefs.preferences?.scanRefreshHours === 24, `machine scan does not default to 24h: ${JSON.stringify(prefs)}`)
 
     // The info bar needs a version and an activity trail: without them a stale
     // host (client reloaded, host not restarted) is invisible, and a click has
@@ -655,18 +658,17 @@ const scenarios = {
     const outBinding = paired.binding ?? paired.result?.binding
     const outId = outBinding?.id ?? paired.result?.id
     assert(outId, `pairing an export did not return a binding: ${JSON.stringify(paired)}`)
-    // The first background tick after pairing is due immediately. Switch this
-    // binding's automatic pass off so the manual-sync assertions below are not
-    // racing the poller; the default itself is asserted above.
-    await rpc({ action: 'setBinding', id: outId, autoSync: false })
-
     const stampOf = async id => {
       const listing = await rpc({ action: 'bindings' })
       return (listing.states ?? []).find(item => item.bindingId === id)?.lastSyncAt
     }
-    await new Promise(resolve => setTimeout(resolve, 1100))
+    // Background refresh only updates status. Give the timer several ticks and
+    // assert the binding's lastSyncAt did not move, then uncheck it.
+    await new Promise(resolve => setTimeout(resolve, 2500))
     await rpc({ action: 'setBinding', id: outId, checked: false })
     const stampBefore = await stampOf(outId)
+    const stillManual = await rpc({ action: 'bindings' })
+    assert(stillManual.comparisons?.[outId]?.newer, `status refresh did not produce a comparison: ${JSON.stringify(stillManual.comparisons)}`)
     const skipped = await rpc({ action: 'sync' })
     assert(!(skipped.results ?? []).some(entry => entry.id === outId),
       `an unchecked binding was synced by a bulk run: ${JSON.stringify(skipped.results)}`)
@@ -767,7 +769,7 @@ const scenarios = {
     assert(/\/wd_[a-z0-9]+_[0-9a-f]{12}\/ses_[0-9a-f-]{36}\/agents\/main\/wire\.jsonl$/.test(kim.path),
       `kimi suggestion is outside wd_<project>_<hash>/ses_<id>/agents/main: ${kim.path}`)
     assert(kim.stateDir, `kimi suggestion carries no state directory: ${JSON.stringify(kim)}`)
-    log(`bindings ok: automatic hourly default, checkbox gated, repeat auto was a no-op, edited source imported`)
+    log(`bindings ok: hourly status-only refresh, checkbox gated, repeat auto was a no-op, edited source imported`)
     return {
       autoSync: stored.autoSync,
       pollMs: stored.pollMs,

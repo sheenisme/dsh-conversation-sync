@@ -716,13 +716,12 @@ window.__ModuleLoader__.load({
 
       const newerLabel = binding => {
         const comparison = comparisons[binding.id]
-        if (!comparison) return null
-        const key = comparison.newer
+        const key = comparison?.newer ?? 'unknown'
         const text = key === 'external' ? t('panel.newerExternal')
           : key === 'dsh' ? t('panel.newerDsh')
             : key === 'equal' ? t('panel.newerEqual')
               : t('panel.newerUnknown')
-        return jsx('span', { className: `cs-newer ${key}`, title: comparison.reason, children: text })
+        return jsx('span', { className: `cs-newer ${key}`, title: comparison?.reason ?? t('panel.newerPending'), children: text })
       }
 
       const renderLeft = () => {
@@ -1077,27 +1076,54 @@ window.__ModuleLoader__.load({
         jsx('div', { children: `${t('panel.selectedRight')}: ${right ? (right.__new === true ? `${t('panel.newExternal')} · ${t(`panel.kinds.${right.kind}`)}` : titleOf(right)) : t('panel.none')}` }),
       ] })
 
-      // The status strip: version, uptime, current activity, then the recent
-      // log lines. The dot carries the state so it reads at a glance.
+      // The status strip. The top line is reserved for operations that are
+      // still running, with enough detail to tell what the plugin is doing
+      // (which machine, how many done, which binding and which phase). The log
+      // below lists at most five COMPLETED outcomes; notes emitted while a
+      // sync is still in flight stay out of the log until it finishes.
+      const ops = status.operations ?? []
+      const syncOp = ops.find(op => op.kind === 'sync')
+      const scanOp = ops.find(op => op.kind === 'scan')
+      const dshOp = ops.find(op => op.kind === 'dsh-list')
+      const statusOp = ops.find(op => op.kind === 'status-refresh')
+      const progressParts = []
+      if (syncOp) {
+        const phaseKey = `panel.progress.sync.${syncOp.phase ?? 'compare'}`
+        progressParts.push(format(t(phaseKey), { name: syncOp.bindingName ?? syncOp.bindingId ?? '—' }))
+      }
+      if (scanOp) {
+        const current = (scanOp.current ?? []).filter(Boolean)
+        const suffix = current.length ? format(t('panel.progress.scanCurrent'), { names: current.join(', ') }) : ''
+        progressParts.push(format(t('panel.progress.scan'), { done: scanOp.machinesDone ?? 0, total: scanOp.machinesTotal ?? 0, current: suffix }))
+      }
+      if (dshOp) {
+        progressParts.push(format(t('panel.progress.dsh'), { done: dshOp.done ?? 0, total: dshOp.total ?? '…' }))
+      }
+      if (statusOp && !syncOp) {
+        progressParts.push(format(t('panel.progress.status'), { name: statusOp.bindingName ?? statusOp.bindingId ?? '—' }))
+      }
+      const activityText = progressParts.length ? progressParts.join(' · ')
+        : busy ? t('panel.working')
+          : t('panel.idle')
       const latest = [...(status.activity ?? [])].reverse().find(entry => entry.level !== 'info') ?? status.activity?.[status.activity?.length - 1]
-      const dotClass = `cs-dot${busy || status.syncing || status.scanning ? ' busy' : latest?.level === 'error' ? ' error' : ''}`
-      const activityText = busy ? t('panel.working')
-        : status.syncing ? t('panel.syncing')
-          : status.scanning ? t('panel.scanning')
-            : latest ? latest.text
-              : t('panel.idle')
+      const dotClass = `cs-dot${progressParts.length || busy ? ' busy' : latest?.level === 'error' ? ' error' : ''}`
       const started = status.startedAt ? new Date(status.startedAt) : undefined
-      // Log lines live in their own block under the status row instead of
-      // sharing the flex line with the dot and version; identical consecutive
+      // Log lines live in their own block under the status row. At most the 5
+      // most recent completed outcomes are shown; identical consecutive
       // outcomes collapse into one line with a repeat count.
       const logEntries = []
+      const hideSyncNotesSince = syncOp?.startedAt
       for (const entry of [...(status.activity ?? [])].reverse()) {
+        // In-flight progress notes never reach the log; only the final result
+        // recorded after the operation completes does.
+        if (entry.progress) continue
+        if (hideSyncNotesSince !== undefined && entry.at >= hideSyncNotesSince) continue
         const previous = logEntries[logEntries.length - 1]
         if (previous && previous.level === entry.level && previous.text === entry.text) {
           previous.repeat = (previous.repeat ?? 1) + 1
           continue
         }
-        if (logEntries.length >= 4) break
+        if (logEntries.length >= 5) break
         logEntries.push({ ...entry })
       }
       const infoBar = jsxs('div', { className: 'cs-info', children: [
@@ -1350,10 +1376,19 @@ window.__ModuleLoader__.load({
       'settings.nav': 'Conversation sync',
       'panel.title': 'Conversation sync',
       'panel.subtitle': 'Left: DSH sessions, grouped by workspace. Right: machines, and under each machine the tools, and under each tool its sessions. Pick one on each side to bind them, then sync the bound conversation.',
-      'panel.working': 'Working…',
+      'panel.working': 'Working on your request and refreshing the panel…',
       'panel.syncing': 'Syncing…',
       'panel.scanning': 'Scanning machines…',
-      'panel.idle': 'Ready',
+      'panel.idle': 'Ready · no operation in progress',
+      'panel.progress.scan': 'Scanning machines: {done}/{total} done{current}',
+      'panel.progress.scanCurrent': ' · checking {names}',
+      'panel.progress.dsh': 'Listing DSH sessions: {done}/{total}',
+      'panel.progress.status': 'Checking which side of “{name}” is newer…',
+      'panel.progress.sync.compare': 'Syncing “{name}”: comparing both sides…',
+      'panel.progress.sync.preflight': 'Syncing “{name}”: checking preconditions…',
+      'panel.progress.sync.write': 'Syncing “{name}”: importing / exporting changes…',
+      'panel.progress.sync.verify': 'Syncing “{name}”: verifying the written result…',
+      'panel.newerPending': 'Status has not been compared yet; press Refresh to check both sides.',
       'panel.versionHint': 'Version of the running plugin host. If this is older than the installed package, restart the app.',
       'panel.uptimeHint': 'When this plugin host started',
       'panel.uptime': 'since {when}',
@@ -1363,11 +1398,11 @@ window.__ModuleLoader__.load({
       'panel.pairNow': 'Bind',
       'panel.refresh': 'Refresh',
       'panel.autoRefresh': 'Re-scan every',
-      'panel.autoRefreshHint': 'How often the machines are re-read in the background. The scan runs whether or not this page is open, and its result is cached to disk, so reopening the page shows what was already found instead of starting over.',
+      'panel.autoRefreshHint': 'How often machines and their sessions are re-read in the background. The scan starts automatically after installation and repeats on this interval whether or not this page is open; the result is cached to disk.',
       'panel.autoRefreshOff': 'never',
       'panel.autoRefreshHours': '{hours}h',
       'panel.bindingRefresh': 'Refresh bindings every',
-      'panel.bindingRefreshHint': 'How often bound conversations are checked for new content, independent of the machine scan. Local DSH messages still sync immediately. 0 turns the periodic check off.',
+      'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. This only refreshes status and never syncs; syncing happens only when you press Sync now. 0 turns the periodic status refresh off.',
       'panel.cacheAge': 'machine list scanned {when}',
       'panel.cacheStale': 'machine list may be out of date — scanning again',
       'panel.cacheRestored': 'machine list restored from disk',
@@ -1471,10 +1506,19 @@ window.__ModuleLoader__.load({
       'settings.nav': '会话同步',
       'panel.title': '会话同步',
       'panel.subtitle': '左侧：DSH 会话，按工作区分组。右侧：机器，每台机器下面是它的各种工具，每个工具下面是它的会话。左右各选一个即可建立绑定，并对绑定的会话进行同步。',
-      'panel.working': '处理中……',
+      'panel.working': '正在处理你的请求并刷新面板……',
       'panel.syncing': '正在同步……',
       'panel.scanning': '正在扫描机器……',
-      'panel.idle': '就绪',
+      'panel.idle': '空闲 · 当前没有进行中的操作',
+      'panel.progress.scan': '正在扫描机器：已完成 {done}/{total} 台{current}',
+      'panel.progress.scanCurrent': ' · 正在检查 {names}',
+      'panel.progress.dsh': '正在整理 DSH 会话列表：{done}/{total}',
+      'panel.progress.status': '正在检查绑定「{name}」哪边更新……',
+      'panel.progress.sync.compare': '正在同步「{name}」：比较两端内容……',
+      'panel.progress.sync.preflight': '正在同步「{name}」：检查前置条件……',
+      'panel.progress.sync.write': '正在同步「{name}」：导入 / 导出变更……',
+      'panel.progress.sync.verify': '正在同步「{name}」：校验写入结果……',
+      'panel.newerPending': '尚未比较两端状态，点击“刷新”即可检查。',
       'panel.versionHint': '正在运行的插件宿主版本。如果比已安装的版本旧，请重启应用。',
       'panel.uptimeHint': '这个插件宿主的启动时间',
       'panel.uptime': '自 {when}',
@@ -1484,11 +1528,11 @@ window.__ModuleLoader__.load({
       'panel.pairNow': '绑定',
       'panel.refresh': '刷新',
       'panel.autoRefresh': '自动重扫间隔',
-      'panel.autoRefreshHint': '后台重新读取机器的间隔。扫描与这个页面是否打开无关，结果会写入磁盘缓存，所以再次打开页面时直接显示已扫描的结果，而不是重新开始。',
+      'panel.autoRefreshHint': '后台重新扫描机器及其会话的间隔。安装后就会自动在后台扫描，并按这个间隔重复，与是否打开本页面无关；结果会写入磁盘缓存。',
       'panel.autoRefreshOff': '不自动',
       'panel.autoRefreshHours': '{hours} 小时',
       'panel.bindingRefresh': '绑定刷新间隔',
-      'panel.bindingRefreshHint': '检查已绑定会话是否有新内容的间隔，与机器扫描相互独立。DSH 本地的新消息仍会立即同步；0 表示关闭定时检查。',
+      'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。0 表示关闭定时状态刷新。',
       'panel.cacheAge': '机器列表扫描于 {when}',
       'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
       'panel.cacheRestored': '机器列表来自磁盘缓存',

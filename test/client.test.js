@@ -317,8 +317,8 @@ test('client: binding refresh is its own control, independent of the machine sca
   }
   assert.match(clientSource, /setPreference\(\{ bindingRefreshHours:/, 'the binding cadence must be persisted separately')
   assert.match(clientSource, /prefs\.scanRefreshHours \?\? 24/, 'the machine scan keeps its own control')
-  // A new pairing takes the host defaults (autoSync on, 1h cadence) instead of
-  // the old hard-coded 2s poll with auto sync disabled.
+  // A new pairing takes the host defaults (1h status-refresh cadence, no auto
+  // sync) instead of the old hard-coded 2s poll.
   assert.doesNotMatch(clientSource, /pollMs: 2000/)
   assert.doesNotMatch(clientSource, /autoSync: false/)
 })
@@ -328,4 +328,14 @@ test('client: activity log sits in its own block and collapses repeats', async (
   assert.match(clientSource, /cs-infoRow/)
   assert.match(clientSource, /cs-infoLog/)
   assert.match(clientSource, /previous\.repeat/)
+})
+
+test('client: running operations are shown in the header, finished ones in at most five log lines', async () => {
+  const { source: clientSource } = await loadClient()
+  assert.match(clientSource, /status\.operations/)
+  assert.match(clientSource, /panel\.progress\.scanCurrent/)
+  assert.match(clientSource, /panel\.progress\.dsh/)
+  assert.match(clientSource, /panel\.progress\.status/)
+  assert.match(clientSource, /entry\.progress/)
+  assert.match(clientSource, /logEntries\.length >= 5/)
 })

@@ -33,7 +33,8 @@ import { stripUnverifiableReasoning } from './lib/codex-reasoning-repair.js'
 import { repairThreadLineage } from './lib/codex-lineage-repair.js'
 import { shortenTitle } from './lib/discovery.js'
 import { readScanCache, writeScanCache, describeCacheAge, SCAN_CACHE_STALE_MS } from './lib/scan-cache.js'
-import { listDshSessions, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, readDshSessionCwd, dshSessionExists, countDshEvents, inspectDshLog } from './lib/dsh-sessions.js'
+import { listDshSessions, listDshSessionBasics, readDshSessionMessages, readDshSessionExchanges, readDshSessionTitle, readDshSessionCwd, dshSessionExists, countDshEvents, inspectDshLog } from './lib/dsh-sessions.js'
+import { readDshListCache, writeDshListCache, emptyDshListCache } from './lib/dsh-list-cache.js'
 import { compareSides, resolveDirection } from './lib/newer.js'
 import { SyncRollback, diagnoseFailure, preflight } from './lib/rollback.js'
 import { pruneBackups } from './lib/dsh-store.js'
@@ -116,11 +117,10 @@ const bindingSchema = z.object({
   // Kept for compatibility with stored bindings; the cadence is governed by
   // the `bindingRefreshHours` preference (1 hour by default).
   pollMs: z.number().min(500).default(BINDING_REFRESH_DEFAULT_HOURS * 3600000),
-  // Automatic sync is on by default: the user asked for a plugin that keeps
-  // bound conversations in step in the background without opening the panel.
-  // `checked` is the per-row gate the panel shows; only checked bindings ever
-  // sync, whether by hand or by the poller.
-  autoSync: z.boolean().default(true),
+  // Deprecated and ignored: background refresh only updates status. Syncing is
+  // exclusively a manual action (the Sync now button / sync RPC). Kept in the
+  // schema so stored bindings from older versions still parse.
+  autoSync: z.boolean().default(false),
   checked: z.boolean().default(true),
   enabled: z.boolean().default(true),
 })
@@ -183,6 +183,7 @@ const PREFERENCES_FILE = path.join(ROOT, 'preferences.json')
  * a minute of SSH work and reopening it started over.
  */
 const SCAN_CACHE_FILE = path.join(ROOT, 'scan-cache.json')
+const DSH_LIST_CACHE_FILE = path.join(ROOT, 'dsh-list-cache.json')
 // `scanMachines` holds the per-machine switch. An SSH host is NOT scanned
 // until the user ticks it: a real ~/.ssh/config here lists fourteen hosts,
 // three of which are unreachable and one of which needs over a minute, so
@@ -398,13 +399,80 @@ export async function apply(ctx, config = {}) {
    * the expensive half (SSH round trips), so it keeps its 15s cache; this one is
    * re-read on every listing. Reading 352 logs takes milliseconds locally.
    */
-  const listDshNow = () => listDshSessions({ persistence, sessions: sessionStore, logger })
+  // DSH listing state. Rows are published as soon as the cheap snapshot pass
+  // finishes (placeholders for uncached sessions, complete rows for cached
+  // ones) and upgraded in the background; the `sessions` route never opens a
+  // session log itself.
+  let dshListCache = emptyDshListCache()
+  let dshRows = []
+  let dshListAt = 0
+  let dshListing = null
+  let dshListProgress = null
+  try {
+    dshListCache = await readDshListCache(DSH_LIST_CACHE_FILE, { logger })
+    dshRows = Object.values(dshListCache.entries).map(entry => entry.row).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+  } catch (error) {
+    logger.debug?.(`[conversation-sync] DSH listing cache not restored: ${error?.message ?? error}`)
+  }
+  const refreshDshListing = () => {
+    if (dshListing) return dshListing
+    dshListing = (async () => {
+      beginOperation('dsh-list', { kind: 'dsh-list', done: 0, total: null })
+      try {
+        // Fast first paint from snapshots only (no log reads).
+        try {
+          const basics = await listDshSessionBasics({ persistence, cache: dshListCache })
+          if (basics.length || !dshRows.length) dshRows = basics
+        } catch (error) {
+          logger.debug?.(`[conversation-sync] DSH snapshot pass failed: ${error?.message ?? error}`)
+        }
+        const rows = await listDshSessions({
+          persistence,
+          sessions: sessionStore,
+          logger,
+          cache: dshListCache,
+          concurrency: 8,
+          onProgress: progress => { dshListProgress = progress; updateOperation('dsh-list', { done: progress.done, total: progress.total }) },
+        })
+        dshRows = rows
+        dshListAt = Date.now()
+        void writeDshListCache(DSH_LIST_CACHE_FILE, dshListCache, { logger })
+        return rows
+      } catch (error) {
+        logger.warn?.(`[conversation-sync] DSH listing failed: ${error?.message ?? error}`)
+        return dshRows
+      } finally {
+        dshListing = null
+        dshListProgress = null
+        endOperation('dsh-list')
+      }
+    })()
+    return dshListing
+  }
+
+  // In-flight operations shown in the panel's top status line. Keyed so a
+  // scan and the DSH listing can run side by side; values carry enough detail
+  // for the client to say what is actually happening.
+  const operations = new Map()
+  const beginOperation = (id, operation) => operations.set(id, { startedAt: Date.now(), ...operation })
+  const updateOperation = (id, patch) => {
+    const current = operations.get(id)
+    if (current) Object.assign(current, patch)
+  }
+  const endOperation = id => operations.delete(id)
+  const primaryOperation = () => {
+    for (const kind of ['sync', 'scan', 'status-refresh', 'dsh-list']) {
+      for (const operation of operations.values()) if (operation.kind === kind) return operation
+    }
+    return null
+  }
+
   let scanning = false
   let activeScan = null
-  let syncing = false
+  let refreshingStatuses = false
 
   const dirty = new Set()
-  const lastPoll = new Map()
+  const lastStatusRefresh = new Map()
   // Recent activity, newest last. The info bar shows it so a click has a visible
   // outcome even after a reload, and so a failure is not only in the console.
   const ACTIVITY_LIMIT = 60
@@ -420,7 +488,12 @@ export async function apply(ctx, config = {}) {
       previous.count = (previous.count ?? 1) + 1
       return previous
     }
-    const entry = { at: Date.now(), level, text: message }
+    // Notes emitted while a sync is still in flight are progress detail, not
+    // finished outcomes: keep them out of the log until the operation's final
+    // result is recorded after syncBinding returns.
+    const activeSync = [...operations.values()].find(operation => operation.kind === 'sync')
+    const progress = !!(activeSync && activeSync.bindingName && message.startsWith(`${activeSync.bindingName}: `))
+    const entry = { at: Date.now(), level, text: message, ...(progress ? { progress: true } : {}) }
     activity.push(entry)
     if (activity.length > ACTIVITY_LIMIT) activity.splice(0, activity.length - ACTIVITY_LIMIT)
     if (level === 'error') logger.warn?.(`[conversation-sync] ${entry.text}`)
@@ -1162,6 +1235,7 @@ export async function apply(ctx, config = {}) {
     let snapshot
     let direction = configured
     let comparison
+    beginOperation('sync', { kind: 'sync', bindingId: binding.id, bindingName: binding.name, phase: 'compare' })
     try {
       transport = await acquireTransport(machine, binding.keyRef)
 
@@ -1170,6 +1244,7 @@ export async function apply(ctx, config = {}) {
       // edited a minute earlier; comparing first means the newer copy wins and
       // the older one is only ever appended to.
       comparison = await compareBindingSides(binding, state, transport)
+      lastComparisons.set(binding.id, comparison)
       direction = resolveDirection(configured, comparison)
 
       // Nothing moved on either side, so there is nothing to write. Reporting a
@@ -1196,6 +1271,7 @@ export async function apply(ctx, config = {}) {
 
       // PRE-FLIGHT: read-only. A sync whose preconditions are already broken
       // must mutate nothing, so this runs before any backup or write.
+      updateOperation('sync', { phase: 'preflight', direction })
       const ready = await preflight({
         direction,
         binding,
@@ -1228,6 +1304,7 @@ export async function apply(ctx, config = {}) {
         dshFacade,
       })
 
+      updateOperation('sync', { phase: 'write', direction })
       let imported = 0
       let written = 0
       let outResult
@@ -1241,6 +1318,7 @@ export async function apply(ctx, config = {}) {
 
       // VERIFY: read both sides back. A write that did not land as reported is
       // a failure - the user would otherwise see "synced" and no new messages.
+      updateOperation('sync', { phase: 'verify', imported, written })
       const expected = {}
       if (outResult?.expectedSize !== undefined) expected.externalBytes = outResult.expectedSize
       if ((direction === 'in' || direction === 'both') && imported > 0) {
@@ -1354,6 +1432,7 @@ export async function apply(ctx, config = {}) {
       logger.warn?.(`[conversation-sync] ${binding.name}: ${failure.reason}`)
       return { id: binding.id, error: failure.reason, failure, direction, configured, comparison }
     } finally {
+      endOperation('sync')
       await releaseTransport(transport)
     }
   }
@@ -1405,6 +1484,12 @@ export async function apply(ctx, config = {}) {
   // sync while making a poll cost nothing.
   const COMPARISON_TTL_MS = 2000
   const comparisonCache = new Map()
+  // Last known comparison per binding. Unlike comparisonCache (which only
+  // serves requests within its 2s TTL and is deleted after every write), this
+  // survives until the next status refresh so the panel can always render
+  // which side is newer. Without it, any poll arriving after the TTL saw no
+  // comparison and the "newer" column silently went blank.
+  const lastComparisons = new Map()
 
   /**
    * The newer-side comparison for one binding, cached and de-duplicated.
@@ -1433,6 +1518,7 @@ export async function apply(ctx, config = {}) {
     try {
       const value = await pending
       comparisonCache.set(key, { at: Date.now(), value })
+      lastComparisons.set(key, value)
       return value
     } catch (error) {
       comparisonCache.delete(key)
@@ -1448,7 +1534,10 @@ export async function apply(ctx, config = {}) {
       // "sync everything" either. Only pressing that row's own button syncs it
       // (that path calls syncBinding directly, not this function).
       if (binding.checked === false) continue
-      if (forced || (binding.enabled && binding.autoSync)) {
+      if (!binding.enabled) continue
+      // `forced` is always true here: the only caller is the manual sync RPC.
+      // Background refresh never calls this function.
+      if (forced) {
         // The direction has to be passed through: without it every binding falls
         // back to its own stored direction, so "sync out" from the UI silently
         // ran an import instead.
@@ -1496,64 +1585,75 @@ export async function apply(ctx, config = {}) {
     // An explicit refresh really refreshes: the per-machine cache exists to keep
     // the timer from re-asking a slow host, not to ignore the button.
     if (force) for (const id of Object.keys(machineScans)) delete machineScans[id]
-    // Only the machines the user switched on. `local` is always scanned; an SSH
-    // host is opt-in, because a real config lists hosts that are unreachable or
-    // belong to someone else, and scanning them all is what made the panel take
-    // 110 seconds and show fourteen machines nobody asked about.
     scanning = true
     activeScan = (async () => {
       const preferences = await readPreferences()
       const wanted = machinesCache.machines.filter(machine => machineWanted(machine, preferences))
       const wantedIds = new Set(wanted.map(machine => machine.id))
-      // Results are written into the cache AS EACH MACHINE REPORTS, not once at
-      // the end. A cold scan of thirteen hosts took 110 seconds (one jump-host
-      // machine alone needed 100), and the panel renders nothing until the last
-      // one answers — which is what made it sit on "the plugin host is still
-      // starting" for over a minute on a machine that was perfectly healthy.
-      // Publishing incrementally means the eight machines that answer in under
-      // eight seconds are on screen in under eight seconds.
-      // A machine the user switched off must not keep a stale row set on
-      // screen: its previous results are dropped here, so unticking it takes
-      // effect on the very next scan instead of lingering until restart.
       const byMachine = Object.fromEntries(Object.entries(externalCache.byMachine).filter(([id]) => wantedIds.has(id)))
       const errors = Object.fromEntries(Object.entries(externalCache.errors).filter(([id]) => wantedIds.has(id)))
       const started = Date.now()
-      await mapLimit(wanted, SCAN_MACHINE_CONCURRENCY, async machine => {
-        // A machine that answered recently is not asked again. Without this the
-        // 30-second timer re-scanned a jump host that needs 70–106 seconds for
-        // 81 sessions, so the scan never actually finished: every tick started
-        // a fresh one and the host was under permanent load. The cache is per
-        // machine, so a slow host no longer slows down the ones that are cheap.
-        const known = machineScans[machine.id]
-        if (known && started - known.at < MACHINE_TTL_MS) {
-          byMachine[machine.id] = known.sessions
-          if (known.errors.length) errors[machine.id] = known.errors
-          else delete errors[machine.id]
-          return
-        }
-        const result = await scanMachineInto(machine)
-        if (!result) return
-        machineScans[machine.id] = { at: Date.now(), sessions: result.sessions, errors: result.errors }
-        byMachine[result.machineId] = result.sessions
-        if (result.errors.length) errors[result.machineId] = result.errors
-        else delete errors[result.machineId]
-        // `at` is the time of the OLDEST machine result still on screen, so the
-        // TTL never treats a half-finished scan as fresh and skips the rest.
-        externalCache = { at: started, byMachine: { ...byMachine }, errors: { ...errors }, dsh: externalCache.dsh }
+      const machineLabel = machine => String(machine.label || machine.id || machine.kind || 'machine')
+      beginOperation('scan', {
+        kind: 'scan',
+        machinesTotal: wanted.length,
+        machinesDone: 0,
+        current: [],
+        machines: wanted.map(machineLabel),
+        startedAt: started,
       })
-      externalCache = {
-        at: Date.now(),
-        byMachine,
-        errors,
-        dsh: await listDshSessions({ persistence, sessions: sessionStore, logger }),
+      try {
+        await mapLimit(wanted, SCAN_MACHINE_CONCURRENCY, async machine => {
+          const label = machineLabel(machine)
+          updateOperation('scan', { current: [...(operations.get('scan')?.current ?? []), label] })
+          try {
+            // A machine that answered recently is not asked again. Without this the
+            // 30-second timer re-scanned a jump host that needs 70–106 seconds for
+            // 81 sessions, so the scan never actually finished: every tick started
+            // a fresh one and the host was under permanent load. The cache is per
+            // machine, so a slow host no longer slows down the ones that are cheap.
+            const known = machineScans[machine.id]
+            if (known && started - known.at < MACHINE_TTL_MS) {
+              byMachine[machine.id] = known.sessions
+              if (known.errors.length) errors[machine.id] = known.errors
+              else delete errors[machine.id]
+              return
+            }
+            const result = await scanMachineInto(machine)
+            if (!result) return
+            machineScans[machine.id] = { at: Date.now(), sessions: result.sessions, errors: result.errors }
+            byMachine[result.machineId] = result.sessions
+            if (result.errors.length) errors[result.machineId] = result.errors
+            else delete errors[result.machineId]
+            // Publish partial results without touching `at`: `at` stays the
+            // time the last scan FINISHED, so the hourly timer cannot mistake a
+            // half-finished scan for a fresh one.
+            externalCache = { ...externalCache, byMachine: { ...byMachine }, errors: { ...errors } }
+          } finally {
+            const operation = operations.get('scan')
+            updateOperation('scan', {
+              machinesDone: (operation?.machinesDone ?? 0) + 1,
+              current: (operation?.current ?? []).filter(name => name !== label),
+            })
+          }
+        })
+        const finishedAt = Date.now()
+        // External machines are done: this is the moment the scan finished for
+        // the hourly timer and for the cache timestamp. The DSH listing is
+        // local and independent; it must never hold this timestamp hostage.
+        externalCache = { at: finishedAt, byMachine, errors, dsh: dshRows }
+        void writeScanCache(SCAN_CACHE_FILE, externalCache, { logger })
+          .then(written => { if (written) logger.debug?.('[conversation-sync] scan cache written') })
+        const machineCount = wanted.length
+        const sessionCount = Object.values(byMachine).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0)
+        const errorCount = Object.values(errors).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0)
+        note('info', `scanned ${machineCount} machine(s), ${sessionCount} external session(s)${errorCount ? `, ${errorCount} warning(s)` : ''}`)
+        // Refresh the DSH listing too, in the background, but do not wait for it.
+        void refreshDshListing()
+        return externalCache
+      } finally {
+        endOperation('scan')
       }
-      // Persisted AFTER the DSH half is refreshed, so the timestamp on disk
-      // describes a scan that actually finished rather than one that was still
-      // running when the process went away. Not awaited: a slow disk must not
-      // hold the `sessions` route that is waiting on this very promise.
-      void writeScanCache(SCAN_CACHE_FILE, externalCache, { logger })
-        .then(written => { if (written) logger.debug?.('[conversation-sync] scan cache written') })
-      return externalCache
     })()
     try {
       return await activeScan
@@ -1640,23 +1740,11 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       logger.warn?.(`[conversation-sync] session migration failed: ${String(error?.message ?? error)}`)
     }
-    // One-time upgrade of bindings created by older builds: their stored
-    // `autoSync: false` was the old default, not a deliberate choice, and it
-    // kept them from ever refreshing in the background.
-    try {
-      const prefs = await readPreferences()
-      if (!prefs.autoSyncDefaultApplied) {
-        for (const binding of allBindings()) {
-          if (binding.autoSync === false) await bindingsTable.put(binding.id, { ...binding, autoSync: true })
-        }
-        await writePreferences({ ...prefs, autoSyncDefaultApplied: true })
-      }
-    } catch (error) {
-      logger.warn?.(`[conversation-sync] could not migrate binding defaults: ${String(error?.message ?? error)}`)
-    }
-    // Installed means running: kick a background refresh on startup whether or
+    // Installed means running: kick background refreshes on startup whether or
     // not a previous cache exists and whether or not the panel was ever opened.
+    // The machine scan and the DSH listing are independent and run in parallel.
     kickScan(true)
+    void refreshDshListing()
     // Versions before this one had no ceiling at all, so an existing install can
     // already hold thousands of copies from a fast poll loop. Clean once at
     // startup so the first thing the user sees is the reclaimed disk, not the
@@ -1678,35 +1766,47 @@ export async function apply(ctx, config = {}) {
   }, 'conversation-sync/storage')
 
   await ctx.effect(() => {
+    // Status refresh only. It compares the two sides and updates "which side is
+    // newer" — it NEVER writes or imports. Syncing is exclusively a user
+    // action (the Sync now button / sync RPC). The cadence is the independent
+    // bindingRefreshHours preference (default 1 hour); 0 disables it.
+    let stopped = false
     const tick = async () => {
-      if (syncing || !bindingsTable) return
-      syncing = true
+      if (stopped || refreshingStatuses || !bindingsTable) return
+      refreshingStatuses = true
       try {
         const { bindingRefreshHours } = await readPreferences()
         const intervalMs = bindingRefreshHours > 0 ? bindingRefreshHours * 3600000 : Infinity
+        if (!Number.isFinite(intervalMs)) return
         for (const binding of allBindings()) {
-          if (binding.checked === false) continue
-          if (!binding.enabled || !binding.autoSync) continue
+          if (stopped) return
+          if (binding.checked === false || !binding.enabled) continue
           const now = Date.now()
-          // The periodic check follows the binding-refresh preference (1 hour
-          // by default), independently of the machine scan timer. Local DSH
-          // message events still mark the binding dirty and sync immediately.
-          const due = Number.isFinite(intervalMs) && now - (lastPoll.get(binding.id) ?? 0) >= intervalMs
-          if (!dirty.has(binding.id) && !due) continue
-          lastPoll.set(binding.id, now)
-          await syncBinding(binding)
+          const last = lastStatusRefresh.get(binding.id)
+          if (last !== undefined && now - last < intervalMs) continue
+          lastStatusRefresh.set(binding.id, now)
+          beginOperation('status-refresh', { kind: 'status-refresh', bindingId: binding.id, bindingName: binding.name, phase: 'compare' })
+          try {
+            const value = await comparisonFor(binding, true)
+            lastComparisons.set(binding.id, value)
+          } catch (error) {
+            lastComparisons.set(binding.id, { newer: 'unknown', direction: 'both', reason: 'the machine could not be reached' })
+            logger.warn?.(`[conversation-sync] status refresh ${binding.name}: ${error?.message ?? error}`)
+          } finally {
+            endOperation('status-refresh')
+          }
           await new Promise(resolve => setImmediate(resolve))
         }
       } catch (error) {
-        logger.warn?.(`[conversation-sync] poll: ${error?.message ?? error}`)
+        logger.warn?.(`[conversation-sync] status refresh: ${error?.message ?? error}`)
       } finally {
-        syncing = false
+        refreshingStatuses = false
       }
     }
     const timer = ctx.interval(() => { void tick() }, settings.pollIntervalMs)
     void tick()
-    return () => timer?.()
-  }, 'conversation-sync/poll')
+    return () => { stopped = true; timer?.() }
+  }, 'conversation-sync/status-refresh')
 
   await ctx.effect(() => {
     // Check the persisted timestamp, not the lifetime of this host. A zero
@@ -1722,13 +1822,6 @@ export async function apply(ctx, config = {}) {
     return () => { stopped = true; timer?.() }
   }, 'conversation-sync/scan-timer')
 
-  ctx.on('session/event', (session, event) => {
-    if (!MESSAGE_TYPES.has(event?.type)) return
-    for (const binding of bindingsTable ? allBindings() : []) {
-      if (binding.dshSessionIds.includes(session?.id)) dirty.add(binding.id)
-    }
-  })
-
   // ------------------------------------------------------------- HTTP routes
 
   const rpc = async request => {
@@ -1740,7 +1833,7 @@ export async function apply(ctx, config = {}) {
       case 'status':
         return Response.json({
           ready: !!bindingsTable,
-          syncing,
+          syncing: [...operations.values()].some(operation => operation.kind === 'sync'),
           scanning,
           bindings: bindingsTable ? allBindings().length : 0,
           // The info bar: which build is running, when it started, and what has
@@ -1749,6 +1842,12 @@ export async function apply(ctx, config = {}) {
           version: ownVersion,
           startedAt,
           activity: activity.slice(-20),
+          // What is running right now, with enough detail for the top status
+          // line (machine progress, DSH listing progress, binding being
+          // compared or synced). Completed operations move to `activity`.
+          progress: primaryOperation(),
+          operations: [...operations.values()],
+          dshListing: !!dshListing,
         })
 
       case 'machines':
@@ -1777,16 +1876,18 @@ export async function apply(ctx, config = {}) {
         const wantsFinishedScan = body.wait === true || (body.force === true && body.wait !== false)
         const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
         if (!wantsFinishedScan && body.force) kickScan(true)
+        if (wantsFinishedScan) await refreshDshListing()
+        else if (!dshListing && Date.now() - dshListAt > 30000) void refreshDshListing()
         const preferences = await readPreferences()
         // How old is what we just handed over? The panel needs this to say "last
         // scanned 3 hours ago" instead of pretending a cache restored from disk
         // is a live result. `restored` is cleared the moment a scan finishes, so
         // it can never be true alongside a fresh `at`.
         const cacheAge = describeCacheAge(cache.at)
-        // Re-read the DSH side every time: a session created by the import that
-        // just finished (or by the agent in another tab) has to appear without
-        // the user reloading the whole window, and local log reads are cheap.
-        const dsh = await listDshNow()
+        // Never read logs inside the request path: the background listing
+        // publishes snapshot placeholders immediately and upgrades them as
+        // changed logs are read, so the panel paints at once.
+        const dsh = dshRows
         // The panel groups the DSH side by workspace, and a session cannot name
         // its profile (the header has no such field), so the workspace list is
         // the only honest first level. `sessionIds` comes back already filtered
@@ -1849,8 +1950,9 @@ export async function apply(ctx, config = {}) {
           if (!machine) return
           try {
             if (body.cachedOnly) {
-              const cached = comparisonCache.get(binding.id)?.value
+              const cached = comparisonCache.get(binding.id)?.value ?? lastComparisons.get(binding.id)
               if (cached) comparisons[binding.id] = cached
+              else comparisons[binding.id] = await comparisonFor(binding)
             } else comparisons[binding.id] = await comparisonFor(binding)
           } catch {
             comparisons[binding.id] = { newer: 'unknown', direction: 'both', reason: 'the machine could not be reached' }
