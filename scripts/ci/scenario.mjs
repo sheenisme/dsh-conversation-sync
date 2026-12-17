@@ -22,7 +22,7 @@
  *   ssh       a session on a "remote" host is discovered and imported over ssh
  *   safety    pre-flight refusal, pre-sync backup, append continuation, "both"
  *   placements the two entry switches default on and toggle independently
- *   bindings  manual by default, the checkbox gates syncing, newer side wins
+ *   bindings  automatic and hourly by default, the checkbox gates syncing, newer side wins
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -622,12 +622,14 @@ const scenarios = {
     const format = FORMATS[0]
     const { row, binding } = await importFile(rpc, args, format)
 
-    // A fresh binding is manual and checked: it must not sync on its own, but it
-    // must be ready to sync by hand.
+    // A fresh binding is automatic and checked, on an hourly cadence: it keeps
+    // itself current without hammering a remote host every couple of seconds,
+    // and it is ready to sync by hand straight away.
     const listed = await rpc({ action: 'bindings' })
     const stored = (listed.bindings ?? []).find(item => item.id === binding.id)
     assert(stored, `the binding disappeared: ${JSON.stringify(listed.bindings)}`)
-    assert(stored.autoSync === false, `a new binding is automatic by default: ${JSON.stringify(stored)}`)
+    assert(stored.autoSync === true, `a new binding is manual by default: ${JSON.stringify(stored)}`)
+    assert(stored.pollMs === 3_600_000, `a new binding does not default to an hourly refresh: ${JSON.stringify(stored)}`)
     assert(stored.checked !== false, `a new binding starts unchecked: ${JSON.stringify(stored)}`)
 
     // The info bar needs a version and an activity trail: without them a stale
@@ -653,6 +655,10 @@ const scenarios = {
     const outBinding = paired.binding ?? paired.result?.binding
     const outId = outBinding?.id ?? paired.result?.id
     assert(outId, `pairing an export did not return a binding: ${JSON.stringify(paired)}`)
+    // The first background tick after pairing is due immediately. Switch this
+    // binding's automatic pass off so the manual-sync assertions below are not
+    // racing the poller; the default itself is asserted above.
+    await rpc({ action: 'setBinding', id: outId, autoSync: false })
 
     const stampOf = async id => {
       const listing = await rpc({ action: 'bindings' })
@@ -761,9 +767,10 @@ const scenarios = {
     assert(/\/wd_[a-z0-9]+_[0-9a-f]{12}\/ses_[0-9a-f-]{36}\/agents\/main\/wire\.jsonl$/.test(kim.path),
       `kimi suggestion is outside wd_<project>_<hash>/ses_<id>/agents/main: ${kim.path}`)
     assert(kim.stateDir, `kimi suggestion carries no state directory: ${JSON.stringify(kim)}`)
-    log(`bindings ok: manual default, checkbox gated, repeat auto was a no-op, edited source imported`)
+    log(`bindings ok: automatic hourly default, checkbox gated, repeat auto was a no-op, edited source imported`)
     return {
       autoSync: stored.autoSync,
+      pollMs: stored.pollMs,
       checked: stored.checked,
       repeatAuto: autoResult.direction,
       newPath: path.basename(suggested.path),

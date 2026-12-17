@@ -39,6 +39,7 @@ jobs:
                            package/lib/events.js package/lib/transports.js \
                            package/lib/opencode.js package/lib/pool.js \
                            package/lib/openssh.js package/lib/hostkey.js \
+                           package/lib/antigravity-db.js \
                            package/locale/en.json package/locale/zh.json \
                            package/LICENSE; do
             grep -qx "$required" /tmp/packed.txt || { echo "missing from tarball: $required"; exit 1; }
@@ -255,9 +256,9 @@ jobs:
           node scripts/ci/scenario.mjs --scenario placements \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-placements" --port 5411 --fixtures "$PWD/test/fixtures"
-      # The binding contract: manual by default, gated by its checkbox, and the
-      # direction follows whichever side actually changed.
-      - name: Scenario "bindings" (manual default, checkbox gate, newer side wins)
+      # The binding contract: automatic on an hourly cadence by default, gated
+      # by its checkbox, and the direction follows whichever side changed.
+      - name: Scenario "bindings" (hourly auto default, checkbox gate, newer side wins)
         run: |
           node scripts/ci/scenario.mjs --scenario bindings \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \

@@ -91,6 +91,29 @@ is not the one that machine has active is listed as absent. Without this step
 the conversation is on disk but not in the picker. The exact rules, per tool and
 per field, are in [docs/FORMATS.md](docs/FORMATS.md).
 
+### Antigravity: the transcript is only a mirror
+
+Antigravity's IDE lists and opens a conversation from its SQLite step store
+(`conversations/<id>.db`, plus `conversation_summaries.db` and
+`agyhub_summaries_proto.pb`), not from `transcript.jsonl`. An export therefore
+writes both: the transcript mirror keeps its monotonic `step_index`, and the
+new user/model turns are appended to the database as protobuf `Step` rows using
+the last real rows of the same kind as templates. Malformed user rows left by
+older builds are repaired on the next sync.
+
+### Refresh cadence
+
+Two schedules are independent and configurable in the panel toolbar:
+
+- **Machine scan** (`scanRefreshHours`, default 24h): discovers which
+  conversations exist on the local machine and the enabled SSH hosts. A scan
+  also starts in the background as soon as the plugin loads, whether or not
+  the panel was ever opened.
+- **Binding refresh** (`bindingRefreshHours`, default 1h): checks bound
+  conversations for new external content. Local DSH message events still sync
+  immediately; new bindings default to automatic sync, and bindings created by
+  older builds are switched on once during the upgrade.
+
 ## Safety
 
 Both directions go through the same three steps, so a sync either lands

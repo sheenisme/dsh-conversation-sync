@@ -42,17 +42,18 @@ window.__ModuleLoader__.load({
 /* The info bar sits above everything and never moves: it answers "which build
    is this, and what just happened". Borrowed from Apple's status strips - a
    quiet surface, a coloured dot, and the facts in one line. */
-.cs-info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;
+.cs-info{display:flex;flex-direction:column;gap:6px;padding:9px 12px;
   border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);
   border:.5px solid var(--dsw-alias-border-l1);font-size:11px;line-height:16px;
   color:var(--dsw-alias-label-tertiary)}
+.cs-infoRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .cs-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--dsw-alias-state-success-primary)}
 .cs-dot.busy{background:var(--dsw-alias-state-business-primary);animation:cs-pulse 1.4s var(--ds-ease-in-out) infinite}
 .cs-dot.error{background:var(--dsw-alias-state-error-primary)}
 @keyframes cs-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .cs-infoText{font-weight:500;color:var(--dsw-alias-label-secondary)}
 .cs-infoSep{opacity:.35}
-.cs-infoLog{display:flex;flex-direction:column;gap:1px;width:100%;margin-top:2px}
+.cs-infoLog{display:flex;flex-direction:column;gap:1px;width:100%;padding-top:6px;border-top:.5px solid var(--dsw-alias-border-l1)}
 .cs-logLine{display:flex;gap:8px;align-items:baseline;font-size:11px;line-height:16px;
   color:var(--dsw-alias-label-tertiary)}
 .cs-logTime{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.7}
@@ -623,8 +624,6 @@ window.__ModuleLoader__.load({
               kind: right.kind,
               dshSessionIds: targets,
               direction,
-              pollMs: 2000,
-              autoSync: false,
               checked: true,
               enabled: true,
             },
@@ -1088,21 +1087,39 @@ window.__ModuleLoader__.load({
             : latest ? latest.text
               : t('panel.idle')
       const started = status.startedAt ? new Date(status.startedAt) : undefined
+      // Log lines live in their own block under the status row instead of
+      // sharing the flex line with the dot and version; identical consecutive
+      // outcomes collapse into one line with a repeat count.
+      const logEntries = []
+      for (const entry of [...(status.activity ?? [])].reverse()) {
+        const previous = logEntries[logEntries.length - 1]
+        if (previous && previous.level === entry.level && previous.text === entry.text) {
+          previous.repeat = (previous.repeat ?? 1) + 1
+          continue
+        }
+        if (logEntries.length >= 4) break
+        logEntries.push({ ...entry })
+      }
       const infoBar = jsxs('div', { className: 'cs-info', children: [
-        jsx('span', { className: dotClass }),
-        jsx('span', { className: 'cs-infoText', children: activityText }),
-        jsx('span', { className: 'cs-infoSep', children: '·' }),
-        jsx('span', { title: t('panel.versionHint'), children: `v${status.version ?? '—'}` }),
-        jsx('span', { className: 'cs-infoSep', children: '·' }),
-        jsx('span', { title: t('panel.uptimeHint'), children: started ? format(t('panel.uptime'), { when: started.toLocaleTimeString() }) : '—' }),
-        jsx('span', { className: 'cs-spacer' }),
-        ...((status.activity ?? []).slice(-4).reverse().map((entry, index) => jsxs('div', {
-          className: `cs-logLine ${entry.level}`,
-          children: [
-            jsx('span', { className: 'cs-logTime', children: new Date(entry.at).toLocaleTimeString() }),
-            jsx('span', { className: 'cs-logText', title: entry.text, children: entry.text }),
-          ],
-        }, `log${index}`))),
+        jsxs('div', { className: 'cs-infoRow', children: [
+          jsx('span', { className: dotClass }),
+          jsx('span', { className: 'cs-infoText', children: activityText }),
+          jsx('span', { className: 'cs-infoSep', children: '·' }),
+          jsx('span', { title: t('panel.versionHint'), children: `v${status.version ?? '—'}` }),
+          jsx('span', { className: 'cs-infoSep', children: '·' }),
+          jsx('span', { title: t('panel.uptimeHint'), children: started ? format(t('panel.uptime'), { when: started.toLocaleTimeString() }) : '—' }),
+          jsx('span', { className: 'cs-spacer' }),
+        ] }),
+        logEntries.length
+          ? jsx('div', { className: 'cs-infoLog', children: logEntries.map((entry, index) => jsxs('div', {
+            className: `cs-logLine ${entry.level}`,
+            children: [
+              jsx('span', { className: 'cs-logTime', children: new Date(entry.at).toLocaleTimeString() }),
+              jsx('span', { className: 'cs-logText', title: entry.text, children: entry.text }),
+              entry.repeat > 1 ? jsx('span', { className: 'cs-logTime', children: `×${entry.repeat}` }) : null,
+            ],
+          }, `log${index}`)) })
+          : null,
       ] })
 
       return jsxs('div', { className: 'cs-root', children: [
@@ -1164,6 +1181,19 @@ window.__ModuleLoader__.load({
           // needs: it decides the refresh cadence whether or not this panel is
           // open. Rendered as a select because the useful choices are a handful
           // of round numbers, not a free-text interval.
+          jsxs('label', { className: 'cs-check', title: t('panel.bindingRefreshHint'), children: [
+            jsx('span', { children: t('panel.bindingRefresh') }),
+            jsx('select', {
+              className: 'cs-select',
+              value: String(prefs.bindingRefreshHours ?? 1),
+              disabled: busy,
+              onChange: e => void setPreference({ bindingRefreshHours: Number(e.target.value) }),
+              children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
+                value: String(hours),
+                children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
+              }, `bindingRefresh${hours}`)),
+            }),
+          ] }),
           jsxs('label', { className: 'cs-check', title: t('panel.autoRefreshHint'), children: [
             jsx('span', { children: t('panel.autoRefresh') }),
             jsx('select', {
@@ -1336,6 +1366,8 @@ window.__ModuleLoader__.load({
       'panel.autoRefreshHint': 'How often the machines are re-read in the background. The scan runs whether or not this page is open, and its result is cached to disk, so reopening the page shows what was already found instead of starting over.',
       'panel.autoRefreshOff': 'never',
       'panel.autoRefreshHours': '{hours}h',
+      'panel.bindingRefresh': 'Refresh bindings every',
+      'panel.bindingRefreshHint': 'How often bound conversations are checked for new content, independent of the machine scan. Local DSH messages still sync immediately. 0 turns the periodic check off.',
       'panel.cacheAge': 'machine list scanned {when}',
       'panel.cacheStale': 'machine list may be out of date — scanning again',
       'panel.cacheRestored': 'machine list restored from disk',
@@ -1455,6 +1487,8 @@ window.__ModuleLoader__.load({
       'panel.autoRefreshHint': '后台重新读取机器的间隔。扫描与这个页面是否打开无关，结果会写入磁盘缓存，所以再次打开页面时直接显示已扫描的结果，而不是重新开始。',
       'panel.autoRefreshOff': '不自动',
       'panel.autoRefreshHours': '{hours} 小时',
+      'panel.bindingRefresh': '绑定刷新间隔',
+      'panel.bindingRefreshHint': '检查已绑定会话是否有新内容的间隔，与机器扫描相互独立。DSH 本地的新消息仍会立即同步；0 表示关闭定时检查。',
       'panel.cacheAge': '机器列表扫描于 {when}',
       'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
       'panel.cacheRestored': '机器列表来自磁盘缓存',

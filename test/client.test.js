@@ -307,3 +307,25 @@ test('client: each SSH machine has its own scan switch, off by default', async (
   assert.match(source, /scanOff/)
   assert.match(source, /panel\.machineOff/)
 })
+
+test('client: binding refresh is its own control, independent of the machine scan', async () => {
+  const { dictionaries, source: clientSource } = await loadClient()
+  const dict = dictionaries['conversation-sync']
+  for (const locale of ['en', 'zh']) {
+    assert.ok(dict[locale]['panel.bindingRefresh'], `${locale} needs a binding refresh label`)
+    assert.ok(dict[locale]['panel.bindingRefreshHint'], `${locale} needs a binding refresh hint`)
+  }
+  assert.match(clientSource, /setPreference\(\{ bindingRefreshHours:/, 'the binding cadence must be persisted separately')
+  assert.match(clientSource, /prefs\.scanRefreshHours \?\? 24/, 'the machine scan keeps its own control')
+  // A new pairing takes the host defaults (autoSync on, 1h cadence) instead of
+  // the old hard-coded 2s poll with auto sync disabled.
+  assert.doesNotMatch(clientSource, /pollMs: 2000/)
+  assert.doesNotMatch(clientSource, /autoSync: false/)
+})
+
+test('client: activity log sits in its own block and collapses repeats', async () => {
+  const { source: clientSource } = await loadClient()
+  assert.match(clientSource, /cs-infoRow/)
+  assert.match(clientSource, /cs-infoLog/)
+  assert.match(clientSource, /previous\.repeat/)
+})

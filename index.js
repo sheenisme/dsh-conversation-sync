@@ -9,6 +9,7 @@ import { LocalTransport, transportForMachine, previewKeyPath, keyRefFor, isValid
 import { mapLimit } from './lib/pool.js'
 import { readJsonlDelta, parseDeepSeekExport } from './lib/adapters.js'
 import { renderSessionLines, maxOrdinal, canonicalUuid } from './lib/native.js'
+import { appendAntigravitySteps } from './lib/antigravity-db.js'
 
 /**
  * The UUID Codex (and TRAE) read back out of a rollout file name.
@@ -70,6 +71,13 @@ const SCAN_INTERVAL_MS = 30_000
  */
 const AUTO_REFRESH_DEFAULT_HOURS = 24
 /**
+ * How often bound conversations are checked for new content on the external
+ * side. Independent of the machine scan above: a binding is about one
+ * conversation staying in step, a scan is about discovering which
+ * conversations exist. One hour by default, 0 switches it off.
+ */
+const BINDING_REFRESH_DEFAULT_HOURS = 1
+/**
  * How long one machine's finished scan stays usable.
  *
  * Two minutes, not the 15 seconds the whole-cache TTL used, because the point
@@ -105,12 +113,14 @@ const bindingSchema = z.object({
   // direction can push the older copy over the newer one.
   direction: z.enum(DIRECTIONS).default('auto'),
   keyRef: z.string().optional(),
-  pollMs: z.number().min(500).default(2000),
-  // Manual by default: a binding that starts syncing on its own the moment it
-  // is created surprises people, and a wrong direction can overwrite the newer
-  // copy. `checked` is the per-row gate the panel shows; only checked bindings
-  // ever sync, whether by hand or by the poller.
-  autoSync: z.boolean().default(false),
+  // Kept for compatibility with stored bindings; the cadence is governed by
+  // the `bindingRefreshHours` preference (1 hour by default).
+  pollMs: z.number().min(500).default(BINDING_REFRESH_DEFAULT_HOURS * 3600000),
+  // Automatic sync is on by default: the user asked for a plugin that keeps
+  // bound conversations in step in the background without opening the panel.
+  // `checked` is the per-row gate the panel shows; only checked bindings ever
+  // sync, whether by hand or by the poller.
+  autoSync: z.boolean().default(true),
   checked: z.boolean().default(true),
   enabled: z.boolean().default(true),
 })
@@ -196,6 +206,18 @@ const DEFAULT_PREFERENCES = {
    * for bound sessions.
    */
   scanRefreshHours: AUTO_REFRESH_DEFAULT_HOURS,
+  /**
+   * How often bound conversations are polled for new external content, in
+   * hours. 0 switches the periodic poll off. Defaults to one hour, separate
+   * from the machine scan cadence above.
+   */
+  bindingRefreshHours: BINDING_REFRESH_DEFAULT_HOURS,
+  /**
+   * One-time flag: older builds stored `autoSync: false` on every binding they
+   * created, so those bindings would never run in the background after this
+   * upgrade unless switched on once. New bindings default to true.
+   */
+  autoSyncDefaultApplied: false,
 }
 
 async function readPreferences() {
@@ -209,6 +231,8 @@ async function readPreferences() {
         ? Object.fromEntries(Object.entries(parsed.scanMachines).filter(([, value]) => typeof value === 'boolean'))
         : {},
       scanRefreshHours: normalizeRefreshHours(parsed?.scanRefreshHours),
+      bindingRefreshHours: normalizeRefreshHours(parsed?.bindingRefreshHours, BINDING_REFRESH_DEFAULT_HOURS),
+      autoSyncDefaultApplied: parsed?.autoSyncDefaultApplied === true,
     }
   } catch {
     // A missing or corrupt preferences file must not break the panel.
@@ -223,10 +247,10 @@ async function readPreferences() {
  * is bounded to a day at most: a value of a thousand hours would mean "never"
  * spelled wrong, and a negative one would make every tick think it was overdue.
  */
-function normalizeRefreshHours(value) {
+function normalizeRefreshHours(value, fallback = AUTO_REFRESH_DEFAULT_HOURS) {
   if (value === 0) return 0
   const hours = Number(value)
-  if (!Number.isFinite(hours) || hours <= 0) return AUTO_REFRESH_DEFAULT_HOURS
+  if (!Number.isFinite(hours) || hours <= 0) return fallback
   return Math.min(24, Math.max(1, hours))
 }
 
@@ -386,7 +410,17 @@ export async function apply(ctx, config = {}) {
   const ACTIVITY_LIMIT = 60
   const activity = []
   const note = (level, text) => {
-    const entry = { at: Date.now(), level, text: String(text ?? '') }
+    const message = String(text ?? '')
+    const previous = activity[activity.length - 1]
+    // Repeating the same outcome (a poll loop, a double click) must not fill
+    // the log with identical lines: collapse it into the previous entry and
+    // keep a count so the user can still see it happened more than once.
+    if (previous && previous.level === level && previous.text === message) {
+      previous.at = Date.now()
+      previous.count = (previous.count ?? 1) + 1
+      return previous
+    }
+    const entry = { at: Date.now(), level, text: message }
     activity.push(entry)
     if (activity.length > ACTIVITY_LIMIT) activity.splice(0, activity.length - ACTIVITY_LIMIT)
     if (level === 'error') logger.warn?.(`[conversation-sync] ${entry.text}`)
@@ -585,6 +619,48 @@ export async function apply(ctx, config = {}) {
   }
 
   /** Append events to an existing imported session (live first, persistence second). */
+  /**
+   * Keep the resident ReactLoopAgent's cached turn counter in step with a log
+   * that a plugin appended to. DSH reads `agent.phase.lastTurn` when it starts
+   * the next turn; the projection (`turnBoundaryOf`) always reflects the log.
+   * Only an idle agent is touched — a running turn updates the cache itself
+   * when it finishes, and `whenIdle` lets us catch up right after.
+   */
+  const lastTurnOf = events => {
+    let max = 0
+    for (const event of events ?? []) {
+      if (event?.type !== 'turn/start') continue
+      const turn = Number(event?.data?.turn)
+      if (Number.isFinite(turn) && turn > max) max = turn
+    }
+    return max
+  }
+  const realignResidentAgentTurn = (sessionId, live, writtenLastTurn = 0) => {
+    try {
+      const registry = agentRegistry()
+      const agent = registry?.get?.(sessionId)
+      if (!agent) return
+      const apply = () => {
+        const phase = agent.phase
+        if (!phase || phase.kind !== 'idle') return false
+        const projected = Number(registry.turnBoundaryOf?.(live)?.lastTurn)
+        const lastTurn = Math.max(Number.isFinite(projected) ? projected : 0, Number(writtenLastTurn) || 0)
+        if (lastTurn <= (Number(phase.lastTurn) || 0)) return true
+        const next = { ...phase, lastTurn }
+        if (typeof agent.setPhase === 'function') agent.setPhase(next)
+        else agent.phase = next
+        logger.debug?.(`[conversation-sync] realigned resident agent turn for ${sessionId} to ${lastTurn}`)
+        return true
+      }
+      if (apply()) return
+      if (typeof agent.whenIdle === 'function') {
+        void Promise.resolve(agent.whenIdle()).then(() => { apply() }).catch(() => {})
+      }
+    } catch (error) {
+      logger.debug?.(`[conversation-sync] could not realign the resident agent turn: ${error?.message ?? error}`)
+    }
+  }
+
   const appendSession = async (sessionId, records, startSeq) => {
     if (!records.length) return startSeq
     const live = sessionStore.get(sessionId)
@@ -594,6 +670,12 @@ export async function apply(ctx, config = {}) {
       const liveEvents = buildEvents(records, { startSeq, startTurn: nextTurn, createId: randomUUID })
       live.append(liveEvents.map(toLiveInput))
       await sessionStore.flush(live)
+      // DSH's resident agent caches the last turn number at construction and
+      // only advances it for turns it runs itself. Events appended by this
+      // plugin are in the log but not in that cache, so the next user message
+      // would reuse the turn numbers we just wrote and the UI would swallow
+      // the imported replies. Advance the cache to the log's last turn now.
+      realignResidentAgentTurn(sessionId, live, lastTurnOf(liveEvents))
       return startSeq + liveEvents.length
     }
     // Derive the current length AND the next turn from the LOG, not from
@@ -850,6 +932,9 @@ export async function apply(ctx, config = {}) {
         projectHash = undefined
       }
     }
+    // Antigravity's IDE reads its SQLite step store, not transcript.jsonl;
+    // collect the new conversational turns so they can be appended there too.
+    const antigravityEntries = []
     for (const sessionId of binding.dshSessionIds) {
       // A stale or mistyped session id used to read back as zero messages and
       // report a successful sync that wrote nothing. Fail with the reason.
@@ -886,6 +971,13 @@ export async function apply(ctx, config = {}) {
       // writer. Other stores keep their adapter renderer.
       const exchanges = await readDshSessionExchanges({ persistence, sessions: sessionStore, sessionId, fromSeq, strict: true })
       const usable = exchanges.filter(exchange => (exchange.role === 'tool' ? !!exchange.callId : !!String(exchange.text ?? '').trim() || (exchange.calls?.length ?? 0) > 0))
+      if (binding.kind === 'antigravity') {
+        for (const exchange of usable) {
+          if (exchange.role !== 'user' && exchange.role !== 'assistant') continue
+          if (!String(exchange.text ?? '').trim()) continue
+          antigravityEntries.push({ role: exchange.role, text: exchange.text, time: exchange.time })
+        }
+      }
       content += renderSessionLines(binding.kind, usable, {
         sessionId,
         title,
@@ -916,12 +1008,33 @@ export async function apply(ctx, config = {}) {
       }
       written += usable.length
     }
-    if (!content && repaired === 0) return { written: 0 }
+    if (!content && repaired === 0) {
+      if (binding.kind === 'antigravity') {
+        const dbResult = await appendAntigravitySteps({ transport, externalPath: binding.externalPath, entries: [] })
+        if (dbResult?.repaired) {
+          note('info', `${binding.name}: repaired ${dbResult.repaired} Antigravity step(s)`)
+          return { written: 0, repaired: dbResult.repaired }
+        }
+      }
+      return { written: 0 }
+    }
     if (!statBefore) await transport.mkdir(dirOf(machine, binding.externalPath))
     // `sanitized` is `previous` unless unreplayable rows were removed, so an
     // ordinary sync still appends to the bytes on disk without rewriting them.
     const next = sanitized + content
     await transport.write(binding.externalPath, next)
+    // The transcript is only Antigravity's display mirror: the IDE lists and
+    // opens conversations from its SQLite step store. Append the new turns
+    // there as well, otherwise the sync reports success while the IDE shows
+    // nothing new (or, with an invalid row, refuses to load the conversation).
+    if (binding.kind === 'antigravity' && antigravityEntries.length) {
+      const dbResult = await appendAntigravitySteps({ transport, externalPath: binding.externalPath, entries: antigravityEntries })
+      if (dbResult?.missing) {
+        note('warn', `${binding.name}: Antigravity conversation database was not found; new turns were written to transcript.jsonl only`)
+      } else if (dbResult?.written) {
+        logger.info?.(`[conversation-sync] ${binding.name}: appended ${dbResult.written} step(s) to the Antigravity conversation database`)
+      }
+    }
     // Codex does not list rollout files: its picker queries `state_5.sqlite`
     // and needs both a `threads` row and a turn projection before a conversation
     // is visible AND openable. A rollout dropped into `sessions/` therefore
@@ -1063,6 +1176,21 @@ export async function apply(ctx, config = {}) {
       // sync here would rewrite a file that is already correct and make the
       // "did it change?" question unanswerable.
       if (direction === 'none') {
+        // Even when neither side moved, an Antigravity conversation left with
+        // malformed step rows by an older build would still refuse to load in
+        // the IDE. Repair it in place now that the transport is open.
+        if (binding.kind === 'antigravity') {
+          try {
+            const dbResult = await appendAntigravitySteps({ transport, externalPath: binding.externalPath, entries: [] })
+            if (dbResult?.repaired) {
+              note('info', `${binding.name}: repaired ${dbResult.repaired} Antigravity step(s) so the IDE can load the conversation`)
+              logger.info?.(`[conversation-sync] ${binding.name}: repaired ${dbResult.repaired} Antigravity step(s)`)
+              return { id: binding.id, imported: 0, written: 0, direction, configured, comparison, skipped: true, repaired: dbResult.repaired }
+            }
+          } catch (error) {
+            logger.warn?.(`[conversation-sync] ${binding.name}: Antigravity repair skipped: ${error?.message ?? error}`)
+          }
+        }
         return { id: binding.id, imported: 0, written: 0, direction, configured, comparison, skipped: true }
       }
 
@@ -1512,7 +1640,23 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       logger.warn?.(`[conversation-sync] session migration failed: ${String(error?.message ?? error)}`)
     }
-    if (!externalCache.at) kickScan(true)
+    // One-time upgrade of bindings created by older builds: their stored
+    // `autoSync: false` was the old default, not a deliberate choice, and it
+    // kept them from ever refreshing in the background.
+    try {
+      const prefs = await readPreferences()
+      if (!prefs.autoSyncDefaultApplied) {
+        for (const binding of allBindings()) {
+          if (binding.autoSync === false) await bindingsTable.put(binding.id, { ...binding, autoSync: true })
+        }
+        await writePreferences({ ...prefs, autoSyncDefaultApplied: true })
+      }
+    } catch (error) {
+      logger.warn?.(`[conversation-sync] could not migrate binding defaults: ${String(error?.message ?? error)}`)
+    }
+    // Installed means running: kick a background refresh on startup whether or
+    // not a previous cache exists and whether or not the panel was ever opened.
+    kickScan(true)
     // Versions before this one had no ceiling at all, so an existing install can
     // already hold thousands of copies from a fast poll loop. Clean once at
     // startup so the first thing the user sees is the reclaimed disk, not the
@@ -1538,11 +1682,16 @@ export async function apply(ctx, config = {}) {
       if (syncing || !bindingsTable) return
       syncing = true
       try {
+        const { bindingRefreshHours } = await readPreferences()
+        const intervalMs = bindingRefreshHours > 0 ? bindingRefreshHours * 3600000 : Infinity
         for (const binding of allBindings()) {
           if (binding.checked === false) continue
           if (!binding.enabled || !binding.autoSync) continue
           const now = Date.now()
-          const due = now - (lastPoll.get(binding.id) ?? 0) >= (binding.pollMs ?? 2000)
+          // The periodic check follows the binding-refresh preference (1 hour
+          // by default), independently of the machine scan timer. Local DSH
+          // message events still mark the binding dirty and sync immediately.
+          const due = Number.isFinite(intervalMs) && now - (lastPoll.get(binding.id) ?? 0) >= intervalMs
           if (!dirty.has(binding.id) && !due) continue
           lastPoll.set(binding.id, now)
           await syncBinding(binding)
@@ -1742,6 +1891,10 @@ export async function apply(ctx, config = {}) {
           scanRefreshHours: body.scanRefreshHours === undefined
             ? current.scanRefreshHours
             : normalizeRefreshHours(body.scanRefreshHours),
+          bindingRefreshHours: body.bindingRefreshHours === undefined
+            ? current.bindingRefreshHours
+            : normalizeRefreshHours(body.bindingRefreshHours, BINDING_REFRESH_DEFAULT_HOURS),
+          autoSyncDefaultApplied: current.autoSyncDefaultApplied,
         }
         await writePreferences(next)
         if (JSON.stringify(scanMachines) === JSON.stringify(current.scanMachines)) return Response.json({ preferences: next })

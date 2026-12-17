@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { renderSessionLines } from '../lib/native.js'
+import { renderSessionLines, maxOrdinal } from '../lib/native.js'
 import { readJsonlDelta } from '../lib/adapters.js'
 import { buildEvents, messagesFromEvents } from '../lib/events.js'
 
@@ -209,6 +209,15 @@ test('antigravity: steps are numbered and user text keeps the wrapper', () => {
   assert.equal(model.type, 'PLANNER_RESPONSE')
   assert.equal(model.tool_calls[0].name, 'Bash')
   assert.deepEqual(model.tool_calls[0].args, { command: 'ls' })
+})
+
+test('antigravity: an append continues above the highest step_index already on disk', () => {
+  const existing = JSON.stringify({ step_index: 7, type: 'USER_INPUT' }) + '\n' + JSON.stringify({ step_index: 8, type: 'PLANNER_RESPONSE' }) + '\n'
+  const offset = maxOrdinal(existing)
+  assert.equal(offset, 8)
+  const text = renderSessionLines('antigravity', exchanges.slice(0, 2), { sessionId: 'sess-8b', ordinalOffset: offset })
+  const lines = text.trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(lines.map(line => line.step_index), [9, 10])
 })
 
 test('native writers never invent a turn from a tool result', () => {

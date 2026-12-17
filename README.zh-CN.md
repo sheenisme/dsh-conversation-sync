@@ -76,6 +76,24 @@ Codex 把这个 thread resume 一遍（`thread/resume`），它才会写下选�
 对话就在磁盘上、却不在选择器里。逐工具、逐字段的规则见
 [docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
 
+### Antigravity：transcript 只是展示镜像
+
+Antigravity IDE 的会话列表和打开内容来自 SQLite 步骤库（`conversations/<id>.db`、
+`conversation_summaries.db` 与 `agyhub_summaries_proto.pb`），而不是
+`transcript.jsonl`。所以导出会同时写两处：transcript 镜像保持 `step_index`
+单调递增；新增的用户/模型轮次以 protobuf `Step` 行的形式追加进数据库，模板取自
+最近的真实同类行。旧版本遗留的畸形用户行会在下一次同步时自动修复。
+
+### 刷新节奏
+
+两条时间表彼此独立，都可以在面板工具栏里设置：
+
+- **机器扫描**（`scanRefreshHours`，默认 24 小时）：发现本机和已启用 SSH 主机上
+  有哪些会话。插件加载后就会在后台启动扫描，不需要打开配置页面。
+- **绑定刷新**（`bindingRefreshHours`，默认 1 小时）：检查已绑定会话在外部是否
+  有新内容。DSH 本地的新消息事件仍会立即同步；新绑定默认开启自动同步，旧版本创建
+  的绑定会在升级时一次性打开。
+
 ## 安全性
 
 两个方向都走同样三步，所以一次同步要么完整落地，要么完全不动：
