@@ -24,7 +24,7 @@
 | `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<threadId>.jsonl` | 按顶层 `ordinal` 排序；导入推理、function/`custom_tool_call` 及其输出、agent 消息。 |
 | `workbuddy` | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` | 行类型有 `message`（内容块 `input_text`/`output_text`）、`reasoning`、`function_call` 和 `function_call_result`。调用通过 **`callId`**（而不是行 `id`）与结果关联。带有 `skipRun`/`isMeta`/`isCompactInternal`/`isCompacted` 标记的行会被跳过。 |
 | `trae` | `~/.trae/cli/**`, `~/.trae-cn/cli/**` | Codex 形态的 rollout 加上 `event_msg`/`user_message`。每个用户轮次都会**写两遍**（真实事件 + 请求回显）；读取时回显会被丢弃，即使两者落在不同的读取批次里。`history_mutation` 中 `operation: replace` 会重放先前历史，因此会被跳过。 |
-| `traeIde` | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db`（以及 `TRAE SOLO{ CN}`，旧版 `ai-chat/database.db`） | SQLCipher 4 加密的 SQLite，使用 TRAE 共享的应用密钥（国际版与国内版相同）。逐页解密到私有临时快照（并入已提交的 WAL 帧）后用 `node:sqlite` 读取；`chat_session`+`project` 给出列表，`chat_message`+`chat_message_general`/`chat_message_task` 给出消息（没有 `chat_message` 的旧库回退到 `history_v2`）。**只导入**——绝不写入活跃的加密库。 |
+| `traeIde` | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db`（以及 `TRAE SOLO{ CN}`，旧版 `ai-chat/database.db`） | SQLCipher 4 加密的 SQLite，使用 TRAE 共享的应用密钥（国际版与国内版相同）。逐页解密到私有临时快照（并入已提交的 WAL 帧）后用 `node:sqlite` 读取；`chat_session`+`project` 给出列表，`chat_message`+`chat_message_general`/`chat_message_task` 给出消息（没有 `chat_message` 的旧库回退到 `history_v2`）。**导入 + 离线导出**——TRAE 运行时拒绝导出；导出前备份库+WAL+SHM，追加原生行，重新加密快照并原子替换存储，最后再读回校验。 |
 | `antigravity` | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | `USER_EXPLICIT`/`USER_INPUT` 与 `MODEL`/`PLANNER_RESPONSE` 行是对话内容；`MODEL`/`GENERIC` 是 harness 的步骤日志，`SYSTEM`/`SYSTEM_MESSAGE` 和 `CHECKPOINT` 是噪声——全部跳过。用户文本会从 `<USER_REQUEST>` 和 `<ADDITIONAL_METADATA>` 中解包出来。 |
 | `gemini` | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | 一行元数据，之后是 `{"$set": {"messages": [...]}}` 补丁行，**整份替换**消息列表——一行就带着到目前为止的全部对话，所以记录要按 `role:id` 跨行去重（游标里保留 `geminiIds`）。消息记录没有 `role`，用 `type` 区分 `user`/`gemini`。工具调用自带 `result`，读取时展开成助手消息加工具记录。本机 518 个真实文件里没有一个含真正的对话（只有 `<session_context>` 前言），因此用户记录只有在不是注入文本时才算内容。 |
 | `kimi` | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | 协议日志：一行 `metadata`，之后每回合一行 `context.append_message`，角色为 `user`/`assistant`/`tool`。`{type:'think'}` 内容块是同一消息里的推理；工具调用是 `message.toolCalls[].function.{name,arguments}`，结果是独立消息并带 `toolCallId`。标题在同目录的 `state.json`。 |
@@ -109,8 +109,8 @@ Codex 的 rollout 还会把每个用户回合写成 `event_msg` 行（它的列�
 `wd_<project>_<sha256(cwd)[:12]>/ses_<uuid>/agents/main/wire.jsonl` 外加供列表用的
 `state.json`，Gemini 是 `~/.gemini/tmp/<projects.json 别名|sha256(root)>/chats/` 且头部
 `projectHash` 要与之匹配。形状正确但放进自造目录，就是工具永远列不出来的会话。
-逐工具的字段规则见 [FORMATS.zh-CN.md](FORMATS.zh-CN.md)。DeepSeek 导出 ZIP、
-OpenCode 和 TRAE IDE 都是只导入的；向其中任何一个导出都会被明确报错拒绝，而不是静默地什么都不做。
+逐工具的字段规则见 [FORMATS.zh-CN.md](FORMATS.zh-CN.md)。DeepSeek 导出 ZIP 和
+OpenCode 是只导入的；TRAE IDE 只允许离线导出（TRAE 运行时拒绝写入，详见 FORMATS）。
 未知的 DSH 会话 id 会失败并提示 *"DSH session … does not exist; re-select it on the left"*
 ——以前它会返回 `written: 0`，就好像导出成功了一样。
 
@@ -252,7 +252,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 396 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 402 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -289,7 +289,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | --- | --- |
 | `unit` | 纯模块行为正常，覆盖最旧的支持版本 Node (24.9.0) 和最新的 24.x |
 | `compatibility` | 插件在**最新 3 个稳定版 + 3 个开发版 DSH 版本**上都能激活并导入对话 |
-| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，Codex CLI / Claude Code / Antigravity / WorkBuddy / TRAE / Kimi Code 的多轮双向续聊，以及加密 TRAE IDE 数据库的扫描与导入 |
+| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，Codex CLI / Claude Code / Antigravity / WorkBuddy / TRAE / Kimi Code 的多轮双向续聊，以及加密 TRAE IDE 数据库的扫描、导入与离线导出 |
 
 只有 `boot-check` 退出 0，一个版本才算受支持，这要求既没有 bundle 激活失败，也确实有
 对话落进了 DSH 会话。版本列表在运行时由 `scripts/ci/recent-versions.mjs` 解析，而不是
@@ -350,8 +350,9 @@ URL 告终——第一次打 tag 的发布正是如此。
 
 `traeide` 场景把一个加密的 SQLCipher 夹具放到
 `$HOME/.config/Trae CN/ModularData/ai-agent/database.db`，扫描它，用 `auto` 方向配对
-导入型的 `traeIde` 绑定，断言 DSH 会话被创建、重复同步是空操作、显式 `out` 同步被
-以 import-only 原因拒绝。
+`traeIde` 绑定，断言 DSH 会话被创建、重复同步是空操作；再把一个由 Claude 夹具导入得到的
+DSH 会话导出到第二个 TRAE IDE 会话，断言扫描到的消息数增长，并且重新导入该 TRAE 会话能
+读到追加的轮次。CI 中无 TRAE 进程运行，所以本机的 `-wal`/`-shm` 离线守卫满足。
 
 `continuation` 场景对 **Codex CLI、Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code** 各跑两轮双向续聊：每轮先向
 外部工具的原生转录追加一次后续问答并同步进 DSH；随后一次重复同步必须是空操作；再让 DSH

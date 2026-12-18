@@ -239,8 +239,16 @@ SQLCipher 4 的 SQLite 数据库（AES-256-CBC，4096 字节页，页尾 80 字�
 `chat_session` + `project` 读取会话列表，从 `chat_message` + `chat_message_general`
 （用户正文）/ `chat_message_task`（plan item：`reasoning_content` / `thought` 作为推理，
 `finish` 工具的 `params.summary` 作为助手回复）读取消息。没有 `chat_message` 的旧库
-会回退到 `history_v2.messages.raw_messages`。**只导入**：不尝试写回活跃的加密页存储。
-`~/.trae-cn` 下的 `memory/*.jsonl` 是关键词摘要，不是对话。
+会回退到 `history_v2.messages.raw_messages`。`~/.trae-cn` 下的 `memory/*.jsonl` 是关键词摘要，
+不是对话。
+
+**TRAE IDE 导出只允许离线进行。** 插件在 TRAE 仍占用数据库时拒绝写入（SSH 上查进程，
+本机查 SQLite 的 `-wal`/`-shm` 边车文件）；写入前把 `database.db` + `-wal` + `-shm` 备份到
+插件备份目录，向 `chat_message` / `chat_message_general` / `chat_message_task` /
+`chat_turn` / `task` 追加原生行，合并 checkpoint 成一个明文 SQLite 镜像，用同一把共享密钥
+重新加密（每页新 IV + HMAC-SHA512），原子替换 `database.db`、删除 `-wal`/`-shm`，最后再解密
+读回追加的轮次后才报告成功。任何一步失败都会恢复备份。只支持向已存在的 TRAE IDE 会话追加
+新轮次；插件不会新建 TRAE 会话。
 
 ## Antigravity
 

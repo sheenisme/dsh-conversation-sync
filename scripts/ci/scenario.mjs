@@ -24,7 +24,7 @@
  *   placements the two entry switches default on and toggle independently
  *   bindings  manual sync, hourly status-only refresh, checkbox gates syncing, auto is two-way incremental
  *   continuation  repeated follow-ups import on Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code
- *   traeide   TRAE IDE (international + China) encrypted database is scanned and imported
+ *   traeide   TRAE IDE (international + China) encrypted database is scanned, imported and exported offline
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -1241,15 +1241,44 @@ const scenarios = {
     const againResult = again.results?.[0] ?? again
     assert((againResult.imported ?? 0) === 0, `a repeat TRAE IDE sync duplicated records: ${JSON.stringify(againResult)}`)
 
-    // TRAE IDE is import-only: an explicit export is refused with a reason.
-    const refused = await rpc({ action: 'sync', id: binding.id, direction: 'out' })
-    const refusedResult = refused.results?.[0] ?? refused
-    assert(refusedResult.error && /import-only/i.test(refusedResult.error),
-      `TRAE IDE export should be refused: ${JSON.stringify(refusedResult)}`)
-
+    // Offline export: append a DSH session (created from the Claude fixture) as
+    // new turns of the second TRAE IDE session (no TRAE process runs in CI).
+    const { row: sourceRow } = await importFile(rpc, args, FORMATS[0])
     const second = rows.find(row => row.id !== fixed.id)
-    log(`traeide ok: ${rows.length} TRAE IDE session(s) scanned, ${result.imported} record(s) imported`)
-    return { sessions: rows.length, imported: result.imported, dshMessages: dsh.count, second: second?.title }
+    const exported = await rpc({
+      action: 'pair',
+      binding: {
+        machineId: 'local', externalPath: second.path, externalSessionId: second.id,
+        dbPath: second.dbPath, kind: 'traeIde', direction: 'out', dshSessionIds: [sourceRow.id],
+      },
+    })
+    const exportResult = exported.result ?? exported
+    assert(!exportResult.error, `TRAE IDE export failed: ${JSON.stringify(exportResult)}`)
+    assert((exportResult.written ?? 0) > 0, `TRAE IDE export wrote nothing: ${JSON.stringify(exportResult)}`)
+    const updated = await rpc({ action: 'sessions', force: true })
+    const grown = (updated.external?.local ?? []).find(row => row.kind === 'traeIde' && row.id === second.id)
+    assert(grown && grown.count > second.count,
+      `the TRAE IDE session count did not grow: ${second.count} -> ${grown?.count}`)
+
+    // Re-import the session the plugin just wrote: the appended turns must be
+    // readable through the normal decrypting import path.
+    const roundTrip = await rpc({
+      action: 'pair',
+      binding: {
+        machineId: 'local', externalPath: second.path, externalSessionId: second.id,
+        dbPath: second.dbPath, kind: 'traeIde', direction: 'in', dshSessionIds: [],
+      },
+    })
+    const roundResult = roundTrip.result ?? roundTrip
+    assert(!roundResult.error, `re-import of the exported TRAE IDE session failed: ${JSON.stringify(roundResult)}`)
+    assert((roundResult.imported ?? 0) > 1,
+      `the re-imported TRAE IDE session lost the appended turns: ${JSON.stringify(roundResult)}`)
+
+    log(`traeide ok: ${rows.length} scanned, ${result.imported} imported, ${exportResult.written} exported, ${roundResult.imported} re-imported`)
+    return {
+      sessions: rows.length, imported: result.imported, exported: exportResult.written,
+      roundTrip: roundResult.imported, second: second?.title,
+    }
   },
 
   /**

@@ -275,7 +275,7 @@ jobs:
           node scripts/ci/scenario.mjs --scenario continuation \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-continuation" --port 5417 --fixtures "$PWD/test/fixtures"
-      - name: Scenario "traeide" (encrypted TRAE IDE database is scanned and imported)
+      - name: Scenario "traeide" (encrypted TRAE IDE database is scanned, imported and exported offline)
         run: |
           node scripts/ci/scenario.mjs --scenario traeide \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \

@@ -26,7 +26,7 @@
 | `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<threadId>.jsonl` | Ordered by top-level `ordinal`; reasoning, function/`custom_tool_call` + outputs, agent messages imported. |
 | `workbuddy` | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` | Rows are `message` (content blocks `input_text`/`output_text`), `reasoning`, `function_call` and `function_call_result`. Calls join their results by **`callId`** (not the row `id`). Rows flagged `skipRun`/`isMeta`/`isCompactInternal`/`isCompacted` are skipped. |
 | `trae` | `~/.trae/cli/**`, `~/.trae-cn/cli/**` | Codex-shaped rollouts plus `event_msg`/`user_message`. Each user turn is written **twice** (real event + request echo); the echo is dropped on read, including when the two land in different reads. `history_mutation` with `operation: replace` replays prior history and is skipped. |
-| `traeIde` | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db` (also `TRAE SOLO{ CN}`, older `ai-chat/database.db`) | SQLite under SQLCipher 4 with TRAE's shared application key (same for international and China builds). Decrypted page-by-page into a private temp snapshot (committed WAL frames merged) and read via `node:sqlite`. `chat_session` + `project` give the list; `chat_message` + `chat_message_general` / `chat_message_task` give messages (older DBs fall back to `history_v2`). **Import-only** — the live encrypted store is never written. |
+| `traeIde` | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db` (also `TRAE SOLO{ CN}`, older `ai-chat/database.db`) | SQLite under SQLCipher 4 with TRAE's shared application key (same for international and China builds). Decrypted page-by-page into a private temp snapshot (committed WAL frames merged) and read via `node:sqlite`. `chat_session` + `project` give the list; `chat_message` + `chat_message_general` / `chat_message_task` give messages (older DBs fall back to `history_v2`). **Import + offline export** — export refuses while TRAE is running, backs up DB+WAL+SHM, appends native rows, re-encrypts the snapshot and atomically replaces the store, then re-reads it to verify. |
 | `antigravity` | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | `USER_EXPLICIT`/`USER_INPUT` and `MODEL`/`PLANNER_RESPONSE` rows are the conversation; `MODEL`/`GENERIC` is harness step logging, `SYSTEM`/`SYSTEM_MESSAGE` and `CHECKPOINT` are noise — all skipped. User text is unwrapped from `<USER_REQUEST>` and `<ADDITIONAL_METADATA>`. |
 | `gemini` | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | A metadata line, then `{"$set": {"messages": [...]}}` patch lines that **replace** the list — one line carries the whole conversation so far, so records are de-duplicated by `role:id` across lines (the cursor keeps `geminiIds`). Message records have no `role`; `type` is `user`/`gemini`. A tool call carries its own `result`, expanded into assistant + tool records on read. Of 518 real files on this machine none held a real turn (only the `<session_context>` preamble), so a user record counts as content only when it is not injected text. |
 | `kimi` | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | Protocol log: one `metadata` line, then one `context.append_message` per turn with roles `user`/`assistant`/`tool`. `{type:'think'}` content parts are reasoning in the same message; tool calls are `message.toolCalls[].function.{name,arguments}` and a result is its own message carrying `toolCallId`. The title lives in the sibling `state.json`. |
@@ -132,7 +132,7 @@ real files: Claude `<uuid>.jsonl` under the cwd slug, Codex
 `wd_<project>_<sha256(cwd)[:12]>/ses_<uuid>/agents/main/wire.jsonl` with its
 listing `state.json`, Gemini `~/.gemini/tmp/<projects.json slug|sha256(root)>/chats/`
 with a matching `projectHash`. Writing a valid-shape file into an invented
-folder produces a session no tool lists. Field rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP, OpenCode and TRAE IDE are import-only;
+folder produces a session no tool lists. Field rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP and OpenCode are import-only; TRAE IDE exports offline only (see FORMATS):
 exporting to either is rejected with a clear error rather than a silent no-op.
 An unknown DSH session id fails with *"DSH session … does not exist; re-select it
 on the left"* — it used to return `written: 0` as if the export had succeeded.
@@ -323,7 +323,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 396 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 402 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -370,7 +370,7 @@ that unit fixtures cannot:
 | --- | --- |
 | `unit` | the pure modules behave, on the oldest supported Node (24.9.0) and the latest 24.x |
 | `compatibility` | the plugin activates and imports a conversation on the **3 newest stable + 3 newest dev DSH releases** |
-| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning/importing an encrypted TRAE IDE database |
+| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning, importing and offline-exporting an encrypted TRAE IDE database |
 
 A version counts as supported only when `boot-check` exits 0, which requires both
 that no bundle failed to activate and that a conversation really landed in a DSH
@@ -447,10 +447,12 @@ legs as soon as the source is appended to, and direction `newer` imports from an
 edited source (direction `in`) while doing nothing when the sides are in step.
 
 The `traeide` scenario drops an encrypted SQLCipher fixture under
-`$HOME/.config/Trae CN/ModularData/ai-agent/database.db`, scans it, pairs an
-import-only `traeIde` binding in `auto`, asserts the DSH session is created,
-that a repeat sync is a no-op, and that an explicit `out` sync is refused with
-an import-only error.
+`$HOME/.config/Trae CN/ModularData/ai-agent/database.db`, scans it, pairs a
+`traeIde` binding in `auto`, asserts the DSH session is created and that a
+repeat sync is a no-op, then exports a DSH session (created from the Claude
+fixture) into the second TRAE IDE session: the scan count must grow and a
+re-import of that TRAE session must contain the appended turns. The offline
+guard (`-wal`/`-shm` locally) is satisfied because no TRAE process runs in CI.
 
 The `continuation` scenario drives repeated follow-ups on **Codex CLI, Claude
 Code, Antigravity, WorkBuddy, TRAE and Kimi Code** in both directions. Each round appends a native

@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  decryptTraeDatabase, listTraeSessionsFromSnapshot, readTraeMessagesFromSnapshot,
-  traeIdeDatabaseCandidates, isPlainSqlite,
+  decryptTraeDatabase, encryptTraeDatabase, listTraeSessionsFromSnapshot, readTraeMessagesFromSnapshot,
+  traeIdeDatabaseCandidates, isPlainSqlite, turnsFromExchanges, appendTraeIdeTurns,
+  traeIdeProcessesRunning,
 } from '../lib/trae-ide.js'
+import { LocalTransport } from '../lib/transports.js'
 
 const fixture = fileURLToPath(new URL('./fixtures/trae-ide-cn.db', import.meta.url))
 const encrypted = await fs.readFile(fixture)
@@ -71,4 +75,99 @@ test('trae-ide: candidate paths cover international, China and SOLO app-data roo
   assert.ok(candidates.includes('/home/u/.config/TRAE SOLO/ModularData/ai-agent/database.db'))
   assert.ok(candidates.includes('/home/u/.config/TRAE SOLO CN/ModularData/ai-agent/database.db'))
   assert.ok(candidates.includes('/home/u/Library/Application Support/Trae CN/ModularData/ai-chat/database.db'))
+})
+
+
+test('trae-ide: encrypting the plaintext snapshot again round-trips', () => {
+  const plain = decryptTraeDatabase(encrypted)
+  const again = encryptTraeDatabase(plain, encrypted.subarray(0, 16))
+  assert.equal(isPlainSqlite(again), false)
+  assert.deepEqual(decryptTraeDatabase(again), plain)
+})
+
+test('trae-ide: turnsFromExchanges groups one user question with its assistant reply', () => {
+  const { turns, lastSeq } = turnsFromExchanges([
+    { role: 'user', text: 'Q1', seq: 1, time: 1000 },
+    { role: 'assistant', text: '', calls: [{ id: 'c1' }], seq: 2, time: 2000 },
+    { role: 'assistant', text: 'A1', reasoning: 'R1', seq: 3, time: 2000 },
+    { role: 'assistant', text: 'A2', seq: 4, time: 2000 },
+    { role: 'user', text: 'Q2', seq: 5, time: 3000 },
+  ])
+  assert.equal(turns.length, 1)
+  assert.deepEqual(turns[0], { userText: 'Q1', assistantText: 'A1\n\nA2', assistantReasoning: 'R1', time: 1000 })
+  assert.equal(lastSeq, 4, 'the trailing question without a reply is left for the next export')
+})
+
+test('trae-ide: a running TRAE process is detected (and an unreadable process list is an error)', async () => {
+  assert.equal(await traeIdeProcessesRunning({ _exec: async () => 'node /tmp/dsh server\n' }), false)
+  assert.equal(await traeIdeProcessesRunning({ _exec: async () => '/usr/share/trae-cn/trae-cn --ozone-platform=x11\n' }), true)
+  assert.equal(await traeIdeProcessesRunning({ _exec: async () => 'electron --user-data-dir=/home/u/.config/Trae CN --type=utility\n' }), true)
+  await assert.rejects(() => traeIdeProcessesRunning({ _exec: async () => { throw new Error('ssh down') } }), /cannot check whether TRAE is running/)
+})
+
+test('trae-ide: offline export appends turns, keeps a backup and verifies by re-reading', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'trae-ide-export-test-'))
+  try {
+    const dbPath = path.join(dir, 'database.db')
+    const backupDir = path.join(dir, 'backups')
+    const original = Buffer.from(encrypted)
+    await fs.writeFile(dbPath, original)
+    const transport = new LocalTransport()
+    const result = await appendTraeIdeTurns({
+      transport, dbPath, sessionId: 's1', backupDir,
+      turns: [{ userText: 'DSH follow-up question', assistantText: 'DSH follow-up answer', assistantReasoning: 'DSH thought', time: 1797494000000 }],
+      isRunning: async () => false,
+    })
+    assert.equal(result.appendedTurns, 1)
+    assert.equal(result.addedMessageIds.length, 2)
+    assert.equal(result.previousCount, 4)
+    assert.equal(result.totalMessages, 6)
+    assert.ok(result.backupDir.startsWith(backupDir))
+    assert.ok((await fs.readdir(result.backupDir)).includes('database.db'), 'the database backup was not kept')
+
+    const updated = await fs.readFile(dbPath)
+    assert.equal(updated.equals(original), false)
+    assert.equal(isPlainSqlite(updated), false, 'the rewritten store must be encrypted again')
+    const all = await readTraeMessagesFromSnapshot({ dbBuffer: updated, sessionId: 's1', fromSeq: 0 })
+    assert.equal(all.records.length, 6)
+    assert.equal(all.records[4].text, 'DSH follow-up question')
+    assert.equal(all.records[5].text, 'DSH follow-up answer')
+    assert.match(all.records[5].reasoning, /DSH thought/)
+    const rows = await listTraeSessionsFromSnapshot({ dbBuffer: updated, dbPath, stat: { size: updated.length, mtimeMs: 1 } })
+    assert.equal(rows.find(row => row.id === 's1').count, 6)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('trae-ide: export refuses while TRAE is running and leaves the file untouched', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'trae-ide-guard-test-'))
+  try {
+    const dbPath = path.join(dir, 'database.db')
+    await fs.writeFile(dbPath, encrypted)
+    const before = await fs.readFile(dbPath)
+    await assert.rejects(() => appendTraeIdeTurns({
+      transport: new LocalTransport(), dbPath, sessionId: 's1', backupDir: path.join(dir, 'backups'),
+      turns: [{ userText: 'x', assistantText: 'y' }], isRunning: async () => true,
+    }), /TRAE IDE still appears to be using/)
+    assert.deepEqual(await fs.readFile(dbPath), before)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('trae-ide: a failed export restores the encrypted database from its backup', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'trae-ide-restore-test-'))
+  try {
+    const dbPath = path.join(dir, 'database.db')
+    const original = Buffer.from(encrypted)
+    await fs.writeFile(dbPath, original)
+    await assert.rejects(() => appendTraeIdeTurns({
+      transport: new LocalTransport(), dbPath, sessionId: 'missing-session', backupDir: path.join(dir, 'backups'),
+      turns: [{ userText: 'x', assistantText: 'y' }], isRunning: async () => false,
+    }), /no longer exists/)
+    assert.deepEqual(await fs.readFile(dbPath), original, 'the backup was not restored byte-for-byte')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })

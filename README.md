@@ -76,11 +76,12 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
 | Generic JSONL | any JSONL file with `role` and `content`/`text` per line |
 | DeepSeek export | web export ZIP (`export_format_version: 3`) |
 
-OpenCode, the DeepSeek export and the TRAE IDE database are **import-only**:
-OpenCode and TRAE IDE keep sessions in databases that their running apps own,
-and an export ZIP is a snapshot rather than a conversation the tool can resume.
-TRAE IDE's database is SQLCipher-encrypted; the plugin decrypts a private
-snapshot to read it (never writing to the live store).
+OpenCode and the DeepSeek export are **import-only**: OpenCode keeps sessions in
+a live SQLite database, and an export ZIP is a snapshot rather than a conversation
+the tool can resume. TRAE IDE's database is SQLCipher-encrypted: the plugin
+decrypts a private snapshot to read it, and can append DSH turns **offline** —
+it refuses while TRAE is running, backs up the database first, re-encrypts and
+atomically replaces it, then verifies the result by reading it back.
 
 Each tool has its own on-disk format — line shapes, tool-call pairing, compressed
 rollouts, title records, and how Codex and Antigravity make an exported
@@ -137,12 +138,12 @@ and an entry the plugin cannot recognise is never deleted.
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-396 unit tests cover the pure modules; CI additionally installs the packed plugin
+402 unit tests cover the pure modules; CI additionally installs the packed plugin
 into six real DSH releases — the three newest stable releases and the three
 newest dev releases — and drives the actual RPC surface through eighteen
 scenarios, including multi-round bidirectional continuation on Codex CLI,
-Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning/importing
-the encrypted TRAE IDE database.
+Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning, importing
+and offline-exporting the encrypted TRAE IDE database.
 See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
 for what each CI job proves and how to run the harness locally.
 

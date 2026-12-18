@@ -54,7 +54,7 @@ const BACKUP_ROOT = path.join(ROOT, 'backups')
 const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'traeIde', 'antigravity', 'gemini', 'kimi', 'opencode', 'jsonl', 'deepseekExport']
 // OpenCode lives in SQLite; writing into a live database from a plugin is not
 // safe, so it is import-only for now.
-const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode', 'traeIde'])
+const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode'])
 // Configured directions. 'auto' is the two-way incremental default: when either
 // side moved, both legs run as incremental appends. 'newer' ("newer overwrites
 // older") compares the two sides and only propagates from the newer side.
@@ -169,6 +169,10 @@ const stateSchema = z.object({
   dshSeqs: z.record(z.number()).default({}),
   // Where the external file was last written to (export cursor).
   outSeqs: z.record(z.number()).default({}),
+  // TRAE IDE message ids this plugin wrote itself, so an immediate import leg
+  // (auto/both) does not echo them back as new external turns. Cleared once a
+  // read has passed them.
+  traeExportedIds: z.array(z.string()).optional(),
   externalSize: z.number().optional(),
   externalMtimeMs: z.number().optional(),
   // The newest DSH event time as of the last completed sync. Recorded so the
@@ -907,12 +911,25 @@ export async function apply(ctx, config = {}) {
         transport, dbPath, cacheKey: `${binding.machineId}:${dbPath}`, sessionId,
         fromSeq: state.cursor?.offset ?? 0,
       })
-      if (!delta.records.length) {
+      // Rows this plugin exported in the OUT leg of the same sync are echoes,
+      // not new TRAE turns: skip them but still move the read cursor past them.
+      const exported = new Set(state.traeExportedIds ?? [])
+      const records = exported.size
+        ? delta.records.filter(record => !exported.has(record.meta?.messageId))
+        : delta.records
+      state.traeExportedIds = []
+      if (!records.length) {
         if (!binding.dshSessionIds.length) throw new Error(`TRAE IDE session ${sessionId} has no importable messages`)
+        if (delta.cursor !== (state.cursor?.offset ?? 0)) state.cursor = { offset: delta.cursor, pending: '' }
+        try {
+          const stat = await transport.stat(binding.externalPath)
+          state.externalSize = stat?.size
+          state.externalMtimeMs = stat?.mtimeMs
+        } catch { /* comparison falls back to time/unknown */ }
         return 0
       }
       if (!binding.dshSessionIds.length) {
-        const created = await createSession(binding, state, delta.records, delta.title ?? binding.name)
+        const created = await createSession(binding, state, records, delta.title ?? binding.name)
         binding.dshSessionIds.push(created.id)
         state.dshSeqs[created.id] = created.lastSeq
         state.outSeqs ??= {}
@@ -920,7 +937,7 @@ export async function apply(ctx, config = {}) {
         await bindingsTable.put(binding.id, binding)
       } else {
         const id = binding.dshSessionIds[0]
-        state.dshSeqs[id] = await appendSession(id, delta.records, state.dshSeqs[id] ?? 0)
+        state.dshSeqs[id] = await appendSession(id, records, state.dshSeqs[id] ?? 0)
         state.outSeqs ??= {}
         state.outSeqs[id] = Math.max(state.outSeqs[id] ?? 0, state.dshSeqs[id])
       }
@@ -930,7 +947,7 @@ export async function apply(ctx, config = {}) {
         state.externalSize = stat?.size
         state.externalMtimeMs = stat?.mtimeMs
       } catch { /* comparison falls back to time/unknown */ }
-      return delta.records.length
+      return records.length
     }
 
     // A binding with no DSH session yet is importing a file FRESH, so the rows
@@ -975,6 +992,40 @@ export async function apply(ctx, config = {}) {
     return delta.records.length
   }
 
+  // TRAE IDE export: DSH turns are appended to an EXISTING TRAE IDE session by
+  // decrypting a snapshot, writing native rows with SQLite, re-encrypting with
+  // the shared key and atomically replacing the store (lib/trae-ide.js). The
+  // export refuses while TRAE is running, backs up database.db + WAL + SHM and
+  // verifies the appended turns by re-reading.
+  const syncOutTraeIde = async (binding, state, transport, _machine) => {
+    const { appendTraeIdeTurns, turnsFromExchanges } = await import('./lib/trae-ide.js')
+    const sessionId = binding.dshSessionIds?.[0]
+    // An auto sync of a brand-new binding has nothing on the DSH side yet: the
+    // OUT leg is a no-op and the IN leg creates the session from TRAE.
+    if (!sessionId) return { written: 0, content: '' }
+    const fromSeq = state.outSeqs?.[sessionId] ?? 0
+    const exchanges = await readDshSessionExchanges({ persistence, sessions: sessionStore, sessionId, fromSeq, strict: true })
+    const { turns, lastSeq } = turnsFromExchanges(exchanges)
+    if (!turns.length) return { written: 0, content: '' }
+    const dbPath = binding.dbPath ?? binding.externalPath
+    const result = await appendTraeIdeTurns({
+      transport, dbPath, cacheKey: `${binding.machineId}:${dbPath}`,
+      sessionId: binding.externalSessionId ?? binding.externalPath,
+      turns, backupDir: path.join(BACKUP_ROOT, 'trae-ide'),
+    })
+    state.outSeqs ??= {}
+    state.outSeqs[sessionId] = Math.max(fromSeq, lastSeq + 1)
+    state.traeExportedIds = [...new Set([...(state.traeExportedIds ?? []), ...result.addedMessageIds])]
+    try {
+      const stat = await transport.stat(binding.externalPath)
+      state.externalSize = stat?.size
+      state.externalMtimeMs = stat?.mtimeMs
+    } catch { /* comparison falls back to time/unknown */ }
+    logger.info?.(`[conversation-sync] ${binding.name}: exported ${turns.length} turn(s) to TRAE IDE (backup ${result.backupDir})`)
+    const written = exchanges.filter(exchange => (exchange.seq ?? 0) <= lastSeq).length
+    return { written, content: '', expectedSize: result.encryptedBytes }
+  }
+
   const syncOut = async (binding, state, transport, machine) => {
     if (binding.kind === 'deepseekExport') {
       throw new Error('DeepSeek export ZIP is read-only: choose direction "in" (import) for this source')
@@ -983,7 +1034,7 @@ export async function apply(ctx, config = {}) {
       throw new Error('OpenCode stores sessions in SQLite; importing only. Choose direction "in" for this source')
     }
     if (binding.kind === 'traeIde') {
-      throw new Error('TRAE IDE stores conversations in an encrypted SQLite database; importing only. Choose direction "in" for this source')
+      return await syncOutTraeIde(binding, state, transport, machine)
     }
     let written = 0
     let content = ''

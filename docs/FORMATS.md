@@ -333,10 +333,20 @@ WAL frames, and reads `chat_session` + `project` for the list and
 `chat_message` + `chat_message_general` (user text) / `chat_message_task`
 (plan items: `reasoning_content` / `thought` as reasoning, the `finish` tool's
 `params.summary` as the assistant reply) for the messages. Databases without
-`chat_message` fall back to `history_v2.messages.raw_messages`. It is
-**import-only**: writing back into the live encrypted page store is not
-attempted. The `memory/*.jsonl` files under `~/.trae-cn` are keyword summaries,
-not conversations.
+`chat_message` fall back to `history_v2.messages.raw_messages`. The
+`memory/*.jsonl` files under `~/.trae-cn` are keyword summaries, not
+conversations.
+
+**TRAE IDE export is offline only.** The plugin refuses to write while TRAE is
+using the database (a running process on SSH, or the SQLite `-wal`/`-shm`
+sidecars locally), backs up `database.db` + `-wal` + `-shm` under its backup
+root, appends native rows to `chat_message` / `chat_message_general` /
+`chat_message_task` / `chat_turn` / `task`, checkpoints into one plaintext
+SQLite image, re-encrypts it with the same shared key (fresh IV + HMAC-SHA512
+per page), atomically replaces `database.db`, removes `-wal`/`-shm`, then
+decrypts and reads the appended turns back before reporting success. On any
+failure the backup is restored. Only existing TRAE IDE sessions can receive new
+turns; the plugin does not create new TRAE sessions.
 
 ## Antigravity
 

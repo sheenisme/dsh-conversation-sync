@@ -65,9 +65,10 @@ dsh plugin --profile <name> add dsh-conversation-sync
 | 通用 JSONL | 每行带 `role` 和 `content`/`text` 的 JSONL |
 | DeepSeek 导出 | 网页导出的 ZIP（`export_format_version: 3`） |
 
-OpenCode、DeepSeek 导出和 TRAE IDE 数据库都是**只导入**的：OpenCode 与 TRAE IDE 的会话在
-各自应用正在使用的数据库里，而导出 ZIP 是快照，不是工具能继续的对话。TRAE IDE 的数据库
-是 SQLCipher 加密的；插件解密出一份私有快照来读取（绝不写入活跃库）。
+OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活跃的 SQLite 库里，
+而导出 ZIP 是快照，不是工具能继续的对话。TRAE IDE 的数据库是 SQLCipher 加密的：插件解密
+出一份私有快照来读取，也可以**离线回写** DSH 新轮次——TRAE 运行时拒绝写入，写入前备份
+数据库，重新加密并原子替换，最后重新解密读回校验。
 
 每种工具都有自己的磁盘格式——行结构、工具调用配对、压缩 rollout、标题记录，以及
 Codex / Antigravity 如何让导出的会话出现在各自界面里。这些逐工具的规则统一写在
@@ -110,10 +111,10 @@ Codex / Antigravity 如何让导出的会话出现在各自界面里。这些逐
 npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
-396 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进六个真实 DSH 版本——最新三个
+402 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进六个真实 DSH 版本——最新三个
 稳定版与最新三个开发版——并通过十八个场景驱动真实的 RPC 接口，其中包括 Codex CLI、
 Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code 的双向多轮续聊，以及加密的
-TRAE IDE 数据库的扫描与导入。每个 CI 任务证明了什么、如何在本地跑测试环境，见
+TRAE IDE 数据库的扫描、导入与离线导出。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。
 
 ## 许可证
