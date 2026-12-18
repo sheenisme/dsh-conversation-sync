@@ -23,17 +23,7 @@
 2. **Remote-SSH 机器是平级来源。** 会话不必在本机。插件读取 `~/.ssh/config`，把本机、
    每一台 SSH 主机、以及每一台**跳板机**都当作可同步的来源。
 
-## V1.2.0 更新
-
-- **两个刷新控件。** 会话刷新位于两棵会话树上方（默认 12 小时），绑定刷新位于绑定表
-  下方（默认 1 小时）；各自有独立的间隔和手动刷新按钮。每次同步完成后，该绑定的状态
-  会自动刷新一次。
-- **更完整的格式保真。** Codex CLI、Claude Code、Antigravity、OpenCode 的推理块、
-  工具调用与工具结果都会保留；Claude Code 导出带有 CLI 的 mode 头部和真实标题记录。
-- **多轮双向续聊。** `auto` 现在是双向增量同步：两次同步之间两侧各自的后续问答都会
-  保留，并在 Codex CLI、Claude Code、Antigravity 上有端到端测试。
-- **CI 覆盖六个 DSH 版本**——最新三个稳定版和最新三个开发版。
-- **焕新的面板**：基于主题语义 token 的配色，以及完整的中英文文案。
+各版本更新记录见 [docs/RELEASES.zh-CN.md](docs/RELEASES.zh-CN.md)（[English](docs/RELEASES.md)）。
 
 ## 安装
 

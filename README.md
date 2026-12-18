@@ -27,22 +27,7 @@ over SSH.
    machine. The plugin reads `~/.ssh/config` and treats the local machine, every
    SSH host, and every **jump host** as a source you can sync with.
 
-## What's new in 1.2.0
-
-- **Two refresh controls.** Session refresh sits above the two trees (12h
-  default) and binding refresh sits under the bindings table (1h default); each
-  has its own interval and its own manual button. After a sync completes, that
-  binding's status is refreshed once automatically.
-- **Richer format fidelity.** Reasoning blocks, tool calls and tool results are
-  preserved across Codex CLI, Claude Code, Antigravity and OpenCode; Claude Code
-  exports carry the CLI's mode headers and a real title record.
-- **Multi-round two-way continuation.** `auto` is a two-way incremental sync:
-  follow-ups made on both sides between two syncs all survive, verified
-  end-to-end for Codex CLI, Claude Code and Antigravity.
-- **CI covers six DSH releases** — the three newest stable and three newest dev
-  releases.
-- **Refreshed panel** with theme-token-based colours and complete English and
-  Chinese copy.
+Release notes for 1.2.0 and earlier versions: [docs/RELEASES.md](docs/RELEASES.md) · [中文](docs/RELEASES.zh-CN.md).
 
 ## Install
 

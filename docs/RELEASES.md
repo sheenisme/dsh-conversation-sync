@@ -1,0 +1,76 @@
+# Release history
+
+Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
+tour, the sync rules and the safety notes live in the [README](../README.md).
+中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
+
+## 1.2.0 — 2026-12-18
+
+- **Two independent refresh controls.** Session refresh sits above the two
+  session trees (12h default) and binding refresh sits under the bindings table
+  (1h default); each has its own interval selector, manual button and in-flight
+  state. *Refresh sessions* re-reads `~/.ssh/config`, rescans enabled machines
+  and re-reads the DSH session list. *Refresh bindings* calls the status-only
+  `refreshBindings` RPC and only updates the "newer side" column. After every
+  sync (including a pairing's first sync) the touched binding is refreshed once
+  automatically, so the column shows the post-sync state.
+- **Richer format fidelity.** Reasoning blocks, tool calls and tool results are
+  preserved across Codex CLI, Claude Code, Antigravity and OpenCode. Codex
+  reasoning is attached to the assistant step it belongs to; Claude Code
+  `isMeta` rows no longer open a new turn; OpenCode imports structured parts;
+  Claude Code exports carry the CLI's `mode` / `permission-mode` headers and a
+  `custom-title` record.
+- **Two-way incremental `auto`.** When either side moved, both legs run as
+  incremental appends — export first, then import — so follow-ups made on both
+  sides between two syncs all survive. DSH growth is also detected by the log's
+  event count, because an imported follow-up carries the transcript's older
+  timestamp while DSH's seed metadata carries wall-clock time.
+- **Multi-round continuation, verified.** The `continuation` CI scenario drives
+  two rounds per tool (Codex CLI, Claude Code, Antigravity) in both directions:
+  an external follow-up is imported, a repeat sync is a no-op, DSH grows, and
+  that turn is exported in the tool's own native shape exactly once.
+- **CI on six DSH releases.** The matrix resolves the 3 newest stable releases
+  (final / rc) and the 3 newest dev releases (alpha / beta) from npm and runs
+  the boot check and the full scenario suite on all six.
+- **Panel polish.** Theme-token colours (light and dark), a header badge,
+  status pills, focus rings, reduced-motion support, and complete English and
+  Chinese copy.
+
+Verified with 388 unit tests, 17 end-to-end scenarios on DSH 0.3.0-rc.4 and
+boot checks on 0.3.0-rc.2, 0.3.0-rc.3, 0.3.0-rc.4, 0.2.3-alpha.3,
+0.2.3-alpha.4 and 0.3.0-alpha.1.
+
+## Earlier releases
+
+| Version | Date | Highlights |
+| --- | --- | --- |
+| 1.0.32 | 2026-12-17 | Live turn alignment, Antigravity DB export, independent refresh cadences. |
+| 1.0.31 | 2026-12-16 | Codex projection and archived bindings. |
+| 1.0.30 | 2026-12-15 | 0.3.0-rc.2 is tested; a scan releases what it opens. |
+| 1.0.29 | 2026-12-14 | A wedged mkdir froze CI for six hours; the walk is now shared. |
+| 1.0.28 | 2026-12-14 | The 0.3 line is supported, and an import is announced. |
+| 1.0.27 | 2026-12-11 | The official model works again, and a scan outlives the panel. |
+| 1.0.26 | 2026-12-09 | A dropped link heals, and a projection opens the conversation. |
+| 1.0.25 | 2026-12-08 | Backups are bounded. |
+| 1.0.24 | 2026-12-08 | Rollback no longer forfeits DSH's write lease. |
+| 1.0.23 | 2026-12-08 | The rollout header no longer pins a provider; a returning rollout keeps its opening rounds. |
+| 1.0.22 | 2026-12-07 | Hosts are scanned because you asked; the Codex gate. |
+| 1.0.21 | 2026-12-07 | The panel no longer waits for the slowest machine. |
+| 1.0.20 | 2026-12-06 | Codex sessions the picker actually lists and opens. |
+| 1.0.19 | 2026-11-29 | Exports the tools actually list; Gemini and Kimi; zstd. |
+| 1.0.18 | 2026-11-28 | Native per-tool formats, size-independent scanning, plugin audit fixes. |
+| 1.0.17 | 2026-11-28 | Clearer panel, format-aware titles, bilingual detail docs. |
+| 1.0.16 | 2026-11-28 | Import into one workspace, refuse empty sources, fix the settings layout. |
+| 1.0.15 | 2026-11-28 | Conversations, not the tool's bookkeeping. |
+| 1.0.14 | 2026-11-28 | Recognisable conversations, four clear directions. |
+| 1.0.11 | 2026-11-27 | The sidebar entry opens; conversations can be merged. |
+| 1.0.7 | 2026-11-27 | Published to npm via Trusted Publishing. |
+| 1.0.6 | 2026-11-27 | A saved SSH key can no longer stop DSH from starting. |
+| 1.0.5 | 2026-11-26 | A remote scan that finishes, and lists what it finds. |
+| 1.0.4 | 2026-11-26 | Remote machines work on a clean install. |
+| 1.0.3 | 2026-11-26 | SSH keys work out of the box; imported sessions show up. |
+| 1.0.2 | 2026-11-26 | MIT license, sharper README, acknowledgements. |
+| 1.0.1 | 2026-11-26 | Eight tools, bidirectional sync, Remote-SSH. |
+
+`v1.1.0` is an unpublished tag and was never on npm; its changes shipped in the
+1.0.32 and 1.2.0 line.
