@@ -131,7 +131,7 @@ and an entry the plugin cannot recognise is never deleted.
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-388 unit tests cover the pure modules; CI additionally installs the packed plugin
+389 unit tests cover the pure modules; CI additionally installs the packed plugin
 into six real DSH releases — the three newest stable releases and the three
 newest dev releases — and drives the actual RPC surface through seventeen
 scenarios, including multi-round bidirectional continuation on Codex CLI,

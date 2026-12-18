@@ -4,6 +4,18 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.1 — 2026-12-18
+
+A small follow-up to 1.2.0.
+
+- **The plugin's detail page now shows the project README.** `meta.detail` in
+  the locale files pointed at `docs/TECHNICAL.md` / `docs/TECHNICAL.zh-CN.md`,
+  so Plugins → Conversation sync opened the technical document. Both locales
+  now name `README.md` / `README.zh-CN.md`, matching the repository introduction
+  in the UI's language.
+- Removed the `.mailmap` added with 1.2.0; older commits keep their original
+  author email.
+
 ## 1.2.0 — 2026-12-18
 
 - **Two independent refresh controls.** Session refresh sits above the two

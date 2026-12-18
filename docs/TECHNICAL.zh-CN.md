@@ -245,7 +245,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 388 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 389 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -498,10 +498,11 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
   修订变化时重新读取标签。硬编码的标签会让英文用户看到中文，而且永远不更新。
 
 `locale/*.json` 里的 `meta.detail` 是第四处：宿主会读取该路径，如果文件不存在就报
-`plugin-manager/detail-unavailable`，而**不会**回退到 README。它必须指向一个真的会被打包
-的文件——这里是 `docs/TECHNICAL.md` 与 `docs/TECHNICAL.zh-CN.md`。
-`test/manifest.test.js` 固定住宿主按名字读取的那几个 manifest 细节（`exports`、bundle patch、
-`engines.dsh`、可选 peer）。
+`plugin-manager/detail-unavailable`，而**不会**回退到 README。中英两种语言都直接指向项目
+根目录的 README（`README.md` / `README.zh-CN.md`），所以插件详情页显示的就是仓库的介绍
+本身，并跟随界面语言。两个文件都随包发布（`files`），`test/manifest.test.js` 固定住
+`meta.detail` 指向它们且文件存在，同时也覆盖宿主按名字读取的其它 manifest 细节
+（`exports`、bundle patch、`engines.dsh`、可选 peer）。
 
 ## 状态条用于暴露过期的宿主
 

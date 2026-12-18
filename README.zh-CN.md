@@ -107,7 +107,7 @@ Codex / Antigravity 如何让导出的会话出现在各自界面里。这些逐
 npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
-388 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进六个真实 DSH 版本——最新三个
+389 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进六个真实 DSH 版本——最新三个
 稳定版与最新三个开发版——并通过十七个场景驱动真实的 RPC 接口，其中包括 Codex CLI、
 Claude Code、Antigravity 的双向多轮续聊。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。

@@ -3,6 +3,16 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.2.1 — 2026-12-18
+
+1.2.0 的小幅跟进。
+
+- **插件详情页现在显示项目 README。** 此前 locale 文件里的 `meta.detail` 指向
+  `docs/TECHNICAL.md` / `docs/TECHNICAL.zh-CN.md`，所以「插件 → 会话同步」打开的是
+  技术文档。现在两种语言分别指向 `README.md` / `README.zh-CN.md`，与仓库介绍一致，
+  并跟随界面语言。
+- 移除 1.2.0 时新增的 `.mailmap`；更早的提交保留它们原来的作者邮箱。
+
 ## 1.2.0 — 2026-12-18
 
 - **两个独立的刷新控件。** 会话刷新位于两棵会话树上方（默认 12 小时），绑定刷新位于

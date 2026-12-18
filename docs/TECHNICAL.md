@@ -313,7 +313,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 388 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 389 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -605,9 +605,12 @@ Three details are easy to get wrong because they fail quietly:
 
 `meta.detail` in `locale/*.json` is a fourth: the host reads that path and, if
 the file is missing, reports `plugin-manager/detail-unavailable` **instead of**
-falling back to the README. It must name a file that ships — here
-`docs/TECHNICAL.md` and `docs/TECHNICAL.zh-CN.md`. `test/manifest.test.js` pins
-the manifest details that the host reads by name (`exports`, the bundle patch,
+falling back to the README. Both locales name the project README itself —
+`README.md` and `README.zh-CN.md` — so the plugin's detail page shows the same
+introduction a reader of the repository sees, in the UI's language. Both files
+ship in the package (`files`), and `test/manifest.test.js` pins that the named
+documents exist and that `meta.detail` stays on them (along with the other
+manifest details the host reads by name: `exports`, the bundle patch,
 `engines.dsh`, optional peers).
 
 ## The status strip exists to expose a stale host

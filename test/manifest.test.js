@@ -105,3 +105,22 @@ test('manifest: the panel is reachable without any optional peer installed', asy
     assert.equal(pkg.peerDependenciesMeta[name].optional, true, `${name} must be optional`)
   }
 })
+
+test('manifest: the plugin detail document is the project README, localized', async () => {
+  // DSH's plugin manager shows `meta.detail` when the locale file declares one
+  // (otherwise it falls back to README.md only). Pointing it at the technical
+  // doc made Plugins → Conversation sync show the wrong page; both locales now
+  // name the repository README so the detail page reads like the project.
+  const pkg = await manifest()
+  const en = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+  assert.equal(en.meta.detail, 'README.md')
+  assert.equal(zh.meta.detail, 'README.zh-CN.md')
+  for (const [locale, detail] of [['en', en.meta.detail], ['zh', zh.meta.detail]]) {
+    await assert.doesNotReject(
+      () => readFile(new URL(`../${detail}`, import.meta.url)),
+      `${locale} meta.detail must name a file that ships`,
+    )
+    assert.ok(pkg.files.includes(detail), `${detail} must be in the packed files`)
+  }
+})

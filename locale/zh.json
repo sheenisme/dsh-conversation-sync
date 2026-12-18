@@ -2,7 +2,7 @@
   "meta": {
     "title": "会话同步",
     "description": "在 DeepSeek Harness 与 Claude Code、Codex CLI、Antigravity 等工具之间双向同步会话，支持本机与 Remote-SSH 机器（含跳板机）。会话刷新与绑定刷新各自独立，拥有各自的按钮和间隔。",
-    "detail": "docs/TECHNICAL.zh-CN.md"
+    "detail": "README.zh-CN.md"
   },
   "summary": "会话同步"
 }

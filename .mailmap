@@ -1,5 +1,0 @@
-# Preferred identity for every commit in this repository.
-# Earlier history was committed from other addresses; map them all to the
-# maintainer's real email so `git log --use-mailmap` and GitHub agree.
-sheenisme <sheensong@163.com> <sheenisme@users.noreply.github.com>
-sheenisme <sheensong@163.com> <sheensong@hnu.edu.cn>
