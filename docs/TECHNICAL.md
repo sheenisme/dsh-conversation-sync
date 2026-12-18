@@ -26,6 +26,7 @@
 | `codex` | `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<threadId>.jsonl` | Ordered by top-level `ordinal`; reasoning, function/`custom_tool_call` + outputs, agent messages imported. |
 | `workbuddy` | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` | Rows are `message` (content blocks `input_text`/`output_text`), `reasoning`, `function_call` and `function_call_result`. Calls join their results by **`callId`** (not the row `id`). Rows flagged `skipRun`/`isMeta`/`isCompactInternal`/`isCompacted` are skipped. |
 | `trae` | `~/.trae/cli/**`, `~/.trae-cn/cli/**` | Codex-shaped rollouts plus `event_msg`/`user_message`. Each user turn is written **twice** (real event + request echo); the echo is dropped on read, including when the two land in different reads. `history_mutation` with `operation: replace` replays prior history and is skipped. |
+| `traeIde` | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db` (also `TRAE SOLO{ CN}`, older `ai-chat/database.db`) | SQLite under SQLCipher 4 with TRAE's shared application key (same for international and China builds). Decrypted page-by-page into a private temp snapshot (committed WAL frames merged) and read via `node:sqlite`. `chat_session` + `project` give the list; `chat_message` + `chat_message_general` / `chat_message_task` give messages (older DBs fall back to `history_v2`). **Import-only** — the live encrypted store is never written. |
 | `antigravity` | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` | `USER_EXPLICIT`/`USER_INPUT` and `MODEL`/`PLANNER_RESPONSE` rows are the conversation; `MODEL`/`GENERIC` is harness step logging, `SYSTEM`/`SYSTEM_MESSAGE` and `CHECKPOINT` are noise — all skipped. User text is unwrapped from `<USER_REQUEST>` and `<ADDITIONAL_METADATA>`. |
 | `gemini` | `~/.gemini/tmp/<project>/chats/session-*.jsonl` | A metadata line, then `{"$set": {"messages": [...]}}` patch lines that **replace** the list — one line carries the whole conversation so far, so records are de-duplicated by `role:id` across lines (the cursor keeps `geminiIds`). Message records have no `role`; `type` is `user`/`gemini`. A tool call carries its own `result`, expanded into assistant + tool records on read. Of 518 real files on this machine none held a real turn (only the `<session_context>` preamble), so a user record counts as content only when it is not injected text. |
 | `kimi` | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` | Protocol log: one `metadata` line, then one `context.append_message` per turn with roles `user`/`assistant`/`tool`. `{type:'think'}` content parts are reasoning in the same message; tool calls are `message.toolCalls[].function.{name,arguments}` and a result is its own message carrying `toolCallId`. The title lives in the sibling `state.json`. |
@@ -37,7 +38,9 @@ Discovery (`lib/discovery.js`) scans each machine at
 `~/.claude/projects` (depth 3), `~/.codex/sessions` (depth 4),
 `~/.workbuddy/projects` and `~/.workbuddy-ai/projects` and
 `~/.codebuddy/projects` (depth 3), `~/.trae/cli` and `~/.trae-cn/cli`
-(depth 4), the three Antigravity `brain` bases (depth 4), `~/.gemini/tmp`
+(depth 4), the TRAE IDE SQLCipher database probes under `~/.config/Trae{ CN}`,
+`~/.config/TRAE SOLO{ CN}` and the macOS `Library/Application Support`
+equivalents, the three Antigravity `brain` bases (depth 4), `~/.gemini/tmp`
 (depth 3), `~/.kimi-code/sessions` (depth 5), and
 `~/.dsh-conversation-sync/exports` (depth 2), capped at 5000 entries.
 Rollouts are matched as `.jsonl` **or** `.jsonl.zst`: Codex compresses idle
@@ -129,7 +132,7 @@ real files: Claude `<uuid>.jsonl` under the cwd slug, Codex
 `wd_<project>_<sha256(cwd)[:12]>/ses_<uuid>/agents/main/wire.jsonl` with its
 listing `state.json`, Gemini `~/.gemini/tmp/<projects.json slug|sha256(root)>/chats/`
 with a matching `projectHash`. Writing a valid-shape file into an invented
-folder produces a session no tool lists. Field rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP and OpenCode are import-only;
+folder produces a session no tool lists. Field rules per tool are in [FORMATS.md](FORMATS.md). DeepSeek export ZIP, OpenCode and TRAE IDE are import-only;
 exporting to either is rejected with a clear error rather than a silent no-op.
 An unknown DSH session id fails with *"DSH session … does not exist; re-select it
 on the left"* — it used to return `written: 0` as if the export had succeeded.
@@ -320,7 +323,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 391 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 396 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -359,7 +362,7 @@ that unit fixtures cannot:
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
 | `recent-versions.mjs` | resolves the CI matrix from npm: the 3 newest stable (final/rc) and 3 newest dev (alpha/beta) DSH releases, skipping known-broken ones and reading each release's Node requirement |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings`, `continuation` — the user journey over the real RPC surface |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings`, `continuation`, `traeide` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
@@ -367,7 +370,7 @@ that unit fixtures cannot:
 | --- | --- |
 | `unit` | the pure modules behave, on the oldest supported Node (24.9.0) and the latest 24.x |
 | `compatibility` | the plugin activates and imports a conversation on the **3 newest stable + 3 newest dev DSH releases** |
-| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, and multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code |
+| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning/importing an encrypted TRAE IDE database |
 
 A version counts as supported only when `boot-check` exits 0, which requires both
 that no bundle failed to activate and that a conversation really landed in a DSH
@@ -442,6 +445,12 @@ first sync itself), re-checking puts it back and writes a non-empty file,
 direction `auto` does nothing when nothing changed but runs both incremental
 legs as soon as the source is appended to, and direction `newer` imports from an
 edited source (direction `in`) while doing nothing when the sides are in step.
+
+The `traeide` scenario drops an encrypted SQLCipher fixture under
+`$HOME/.config/Trae CN/ModularData/ai-agent/database.db`, scans it, pairs an
+import-only `traeIde` binding in `auto`, asserts the DSH session is created,
+that a repeat sync is a no-op, and that an explicit `out` sync is refused with
+an import-only error.
 
 The `continuation` scenario drives repeated follow-ups on **Codex CLI, Claude
 Code, Antigravity, WorkBuddy, TRAE and Kimi Code** in both directions. Each round appends a native

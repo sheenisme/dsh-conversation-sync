@@ -275,6 +275,11 @@ jobs:
           node scripts/ci/scenario.mjs --scenario continuation \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-continuation" --port 5417 --fixtures "$PWD/test/fixtures"
+      - name: Scenario "traeide" (encrypted TRAE IDE database is scanned and imported)
+        run: |
+          node scripts/ci/scenario.mjs --scenario traeide \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-traeide" --port 5418 --fixtures "$PWD/test/fixtures"
       - name: Upload harness logs on failure
         if: failure()
         uses: actions/upload-artifact@v4

@@ -24,6 +24,7 @@
  *   placements the two entry switches default on and toggle independently
  *   bindings  manual sync, hourly status-only refresh, checkbox gates syncing, auto is two-way incremental
  *   continuation  repeated follow-ups import on Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code
+ *   traeide   TRAE IDE (international + China) encrypted database is scanned and imported
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -444,6 +445,14 @@ const scenarios = {
         '',
       ].join('\n'), { mode: 0o755 })
       process.env.PATH = `${binDir}:${process.env.PATH}`
+    },
+    async traeide(args) {
+      // TRAE IDE keeps its conversations in an encrypted SQLite database under
+      // the app's data directory. Drop the encrypted fixture where the scan
+      // looks for the China IDE build, before the harness boots.
+      const db = path.join(args.home, '.config', 'Trae CN', 'ModularData', 'ai-agent', 'database.db')
+      await fs.mkdir(path.dirname(db), { recursive: true })
+      await fs.copyFile(path.join(args.fixtures, 'trae-ide-cn.db'), db)
     },
   },
 
@@ -1191,6 +1200,56 @@ const scenarios = {
       log(`${kind} continuation ok: ${rounds} round(s) in both directions, DSH now ${previous} message(s)`)
     }
     return summary
+  },
+
+  /**
+   * TRAE IDE (international "Trae" and China "Trae CN") stores conversations in
+   * an encrypted SQLite database under ModularData. The fixture uses the real
+   * SQLCipher page layout (reserved 80, HMAC-SHA512) with fabricated rows;
+   * scanning must discover its sessions and importing must create DSH turns.
+   */
+  async traeide(args, rpc) {
+    const listing = await rpc({ action: 'sessions', force: true })
+    const rows = (listing.external?.local ?? []).filter(session => session.kind === 'traeIde')
+    assert(rows.length === 2, `expected 2 TRAE IDE sessions, got ${rows.length}: ${JSON.stringify(rows.map(r => r.kind))}`)
+    const fixed = rows.find(row => row.title === 'Fix the build')
+    assert(fixed, `the session title is missing: ${JSON.stringify(rows.map(r => r.title))}`)
+    assert(/Why does the build fail/.test(fixed.preview), `preview missing: ${JSON.stringify(fixed.preview)}`)
+    assert(fixed.count === 4, `TRAE IDE message count is ${fixed.count}`)
+    assert(fixed.path.endsWith('/Trae CN/ModularData/ai-agent/database.db'), `unexpected database path: ${fixed.path}`)
+
+    const paired = await rpc({
+      action: 'pair',
+      binding: {
+        machineId: 'local', externalPath: fixed.path, externalSessionId: fixed.id,
+        dbPath: fixed.dbPath, kind: 'traeIde', direction: 'auto', dshSessionIds: [],
+      },
+    })
+    const result = paired.result ?? paired
+    assert(!result.error, `TRAE IDE import failed: ${JSON.stringify(result)}`)
+    assert((result.imported ?? 0) > 0, `TRAE IDE import imported nothing: ${JSON.stringify(result)}`)
+    const binding = paired.binding ?? result.binding
+    assert(binding?.dshSessionIds?.length, `TRAE IDE pair returned no DSH session: ${JSON.stringify(paired)}`)
+    const dshId = binding.dshSessionIds[0]
+
+    const after = await rpc({ action: 'sessions', force: true })
+    const dsh = (after.dsh ?? []).find(row => row.id === dshId)
+    assert(dsh && dsh.count >= 4, `the imported DSH session is missing or short: ${JSON.stringify(dsh)}`)
+
+    // A repeat sync after the import is a no-op (no duplicated turns).
+    const again = await rpc({ action: 'sync', id: binding.id })
+    const againResult = again.results?.[0] ?? again
+    assert((againResult.imported ?? 0) === 0, `a repeat TRAE IDE sync duplicated records: ${JSON.stringify(againResult)}`)
+
+    // TRAE IDE is import-only: an explicit export is refused with a reason.
+    const refused = await rpc({ action: 'sync', id: binding.id, direction: 'out' })
+    const refusedResult = refused.results?.[0] ?? refused
+    assert(refusedResult.error && /import-only/i.test(refusedResult.error),
+      `TRAE IDE export should be refused: ${JSON.stringify(refusedResult)}`)
+
+    const second = rows.find(row => row.id !== fixed.id)
+    log(`traeide ok: ${rows.length} TRAE IDE session(s) scanned, ${result.imported} record(s) imported`)
+    return { sessions: rows.length, imported: result.imported, dshMessages: dsh.count, second: second?.title }
   },
 
   /**

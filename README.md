@@ -67,7 +67,8 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
 | Claude Code | `~/.claude/projects/<slug>/<sessionId>.jsonl` |
 | Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
 | WorkBuddy / CodeBuddy | `~/.workbuddy/projects/**`, `~/.workbuddy-ai/projects/**`, `~/.codebuddy/projects/**` |
-| TRAE | `~/.trae/cli/**`, `~/.trae-cn/cli/**` |
+| TRAE CLI | `~/.trae/cli/**`, `~/.trae-cn/cli/**` |
+| TRAE IDE (international + China) | `<appData>/Trae{ CN}/ModularData/ai-agent/database.db` (older: `ai-chat`), also `TRAE SOLO{ CN}` |
 | Antigravity | `~/.gemini/antigravity{,-cli,-ide}/brain/<uuid>/.system_generated/logs/transcript.jsonl` |
 | Gemini CLI | `~/.gemini/tmp/<project>/chats/session-*.jsonl` |
 | Kimi Code | `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl` |
@@ -75,9 +76,11 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
 | Generic JSONL | any JSONL file with `role` and `content`/`text` per line |
 | DeepSeek export | web export ZIP (`export_format_version: 3`) |
 
-OpenCode and the DeepSeek export are **import-only**: OpenCode keeps sessions in
-a live SQLite database, and an export ZIP is a snapshot rather than a
-conversation the tool can resume.
+OpenCode, the DeepSeek export and the TRAE IDE database are **import-only**:
+OpenCode and TRAE IDE keep sessions in databases that their running apps own,
+and an export ZIP is a snapshot rather than a conversation the tool can resume.
+TRAE IDE's database is SQLCipher-encrypted; the plugin decrypts a private
+snapshot to read it (never writing to the live store).
 
 Each tool has its own on-disk format — line shapes, tool-call pairing, compressed
 rollouts, title records, and how Codex and Antigravity make an exported
@@ -134,11 +137,12 @@ and an entry the plugin cannot recognise is never deleted.
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-391 unit tests cover the pure modules; CI additionally installs the packed plugin
+396 unit tests cover the pure modules; CI additionally installs the packed plugin
 into six real DSH releases — the three newest stable releases and the three
-newest dev releases — and drives the actual RPC surface through seventeen
+newest dev releases — and drives the actual RPC surface through eighteen
 scenarios, including multi-round bidirectional continuation on Codex CLI,
-Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code.
+Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning/importing
+the encrypted TRAE IDE database.
 See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
 for what each CI job proves and how to run the harness locally.
 

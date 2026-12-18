@@ -51,10 +51,10 @@ const DSH_HOME = process.env.DSH_HOME && process.env.DSH_HOME.trim() ? process.e
 const ROOT = path.join(DSH_HOME, 'conversation-sync')
 const WORKSPACE_ROOT = path.join(ROOT, 'workspaces')
 const BACKUP_ROOT = path.join(ROOT, 'backups')
-const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'antigravity', 'gemini', 'kimi', 'opencode', 'jsonl', 'deepseekExport']
+const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'traeIde', 'antigravity', 'gemini', 'kimi', 'opencode', 'jsonl', 'deepseekExport']
 // OpenCode lives in SQLite; writing into a live database from a plugin is not
 // safe, so it is import-only for now.
-const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode'])
+const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode', 'traeIde'])
 // Configured directions. 'auto' is the two-way incremental default: when either
 // side moved, both legs run as incremental appends. 'newer' ("newer overwrites
 // older") compares the two sides and only propagates from the newer side.
@@ -891,6 +891,45 @@ export async function apply(ctx, config = {}) {
         state.outSeqs[id] = Math.max(state.outSeqs[id] ?? 0, state.dshSeqs[id])
       }
       state.cursor = { offset: delta.cursor, pending: '' }
+      try {
+        const stat = await transport.stat(binding.dbPath ?? binding.externalPath)
+        state.externalSize = stat?.size
+        state.externalMtimeMs = stat?.mtimeMs
+      } catch { /* comparison falls back to time/unknown */ }
+      return delta.records.length
+    }
+
+    if (binding.kind === 'traeIde') {
+      const { readTraeIdeMessages } = await import('./lib/trae-ide.js')
+      const sessionId = binding.externalSessionId ?? binding.externalPath
+      const dbPath = binding.dbPath ?? binding.externalPath
+      const delta = await readTraeIdeMessages({
+        transport, dbPath, cacheKey: `${binding.machineId}:${dbPath}`, sessionId,
+        fromSeq: state.cursor?.offset ?? 0,
+      })
+      if (!delta.records.length) {
+        if (!binding.dshSessionIds.length) throw new Error(`TRAE IDE session ${sessionId} has no importable messages`)
+        return 0
+      }
+      if (!binding.dshSessionIds.length) {
+        const created = await createSession(binding, state, delta.records, delta.title ?? binding.name)
+        binding.dshSessionIds.push(created.id)
+        state.dshSeqs[created.id] = created.lastSeq
+        state.outSeqs ??= {}
+        state.outSeqs[created.id] = created.lastSeq
+        await bindingsTable.put(binding.id, binding)
+      } else {
+        const id = binding.dshSessionIds[0]
+        state.dshSeqs[id] = await appendSession(id, delta.records, state.dshSeqs[id] ?? 0)
+        state.outSeqs ??= {}
+        state.outSeqs[id] = Math.max(state.outSeqs[id] ?? 0, state.dshSeqs[id])
+      }
+      state.cursor = { offset: delta.cursor, pending: '' }
+      try {
+        const stat = await transport.stat(binding.externalPath)
+        state.externalSize = stat?.size
+        state.externalMtimeMs = stat?.mtimeMs
+      } catch { /* comparison falls back to time/unknown */ }
       return delta.records.length
     }
 
@@ -942,6 +981,9 @@ export async function apply(ctx, config = {}) {
     }
     if (binding.kind === 'opencode') {
       throw new Error('OpenCode stores sessions in SQLite; importing only. Choose direction "in" for this source')
+    }
+    if (binding.kind === 'traeIde') {
+      throw new Error('TRAE IDE stores conversations in an encrypted SQLite database; importing only. Choose direction "in" for this source')
     }
     let written = 0
     let content = ''
@@ -1306,6 +1348,18 @@ export async function apply(ctx, config = {}) {
       lastComparisons.set(binding.id, comparison)
       direction = resolveDirection(configured, comparison)
 
+      // Import-only stores (OpenCode, DeepSeek export ZIP, TRAE IDE) have no
+      // export leg. A pinned export is refused with a clear reason; auto /
+      // newer / both only import when the source is the newer side.
+      if (IMPORT_ONLY_KINDS.has(binding.kind)) {
+        if (configured === 'out') {
+          const error = `${binding.kind} is import-only; exporting is not supported`
+          note('error', `${binding.name}: ${error}`)
+          return { id: binding.id, error, direction: 'out', configured, comparison }
+        }
+        direction = configured === 'in' ? 'in' : (comparison.newer === 'external' ? 'in' : 'none')
+      }
+
       // Nothing moved on either side, so there is nothing to write. Reporting a
       // sync here would rewrite a file that is already correct and make the
       // "did it change?" question unanswerable.
@@ -1514,7 +1568,9 @@ export async function apply(ctx, config = {}) {
     let externalMtimeMs
     let externalSize
     try {
-      const stat = await transport.stat(binding.externalPath)
+      // SQLite-backed sources (OpenCode, TRAE IDE) keep their store in
+      // `dbPath`; `externalPath` may just be the session id.
+      const stat = await transport.stat(binding.dbPath ?? binding.externalPath)
       externalMtimeMs = stat?.mtimeMs
       externalSize = stat?.size
     } catch {

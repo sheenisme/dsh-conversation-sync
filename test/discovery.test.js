@@ -234,10 +234,11 @@ test('scanMachine(): a transport with inspect()/findFiles() is used, not a chunk
       if (body === undefined) return undefined
       return { size: body.length, mtimeMs: 1700000000000, count: body.split('\n').length - 1, head: Buffer.from(body) }
     },
-    // Only the OpenCode database probe is allowed to stat(); a session file must
-    // not be, because inspect() already answered everything about it.
+    // Only the SQLite database probes (OpenCode, TRAE IDE) are allowed to
+    // stat(); a session file must not be, because inspect() already answered
+    // everything about it.
     async stat(file) {
-      if (file.endsWith('opencode.db')) return undefined
+      if (file.endsWith('opencode.db') || file.endsWith('/ai-agent/database.db') || file.endsWith('/ai-chat/database.db')) return undefined
       throw new Error(`stat(${file}) should not be needed when inspect() exists`)
     },
     async read() { calls.read++; throw new Error('read() should not be needed when inspect() exists') },

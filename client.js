@@ -777,8 +777,11 @@ window.__ModuleLoader__.load({
           // keeps its rollouts on that machine, so the file lands somewhere the
           // next scan will find it.
           let externalPath = right.path
-          let externalSessionId = right.kind === 'opencode' ? right.id : undefined
-          let dbPath = right.kind === 'opencode' ? (right.dbPath ?? right.path) : undefined
+          // SQLite-backed rows (OpenCode, TRAE IDE) carry the database path and
+          // the session selector separately from the human file path.
+          const dbBacked = right.kind === 'opencode' || right.kind === 'traeIde'
+          let externalSessionId = dbBacked ? right.id : undefined
+          let dbPath = dbBacked ? (right.dbPath ?? right.path) : undefined
           if (right.__new === true) {
             // Pass the DSH session too: Claude and Codex name the project folder
             // after the conversation's own working directory, so a file dropped
@@ -1737,7 +1740,8 @@ window.__ModuleLoader__.load({
       'panel.kinds.claude': 'Claude Code',
       'panel.kinds.codex': 'Codex CLI',
       'panel.kinds.workbuddy': 'WorkBuddy / CodeBuddy',
-      'panel.kinds.trae': 'TRAE',
+      'panel.kinds.trae': 'TRAE CLI',
+      'panel.kinds.traeIde': 'TRAE IDE',
       'panel.kinds.antigravity': 'Antigravity',
       'panel.kinds.gemini': 'Gemini CLI',
       'panel.kinds.kimi': 'Kimi Code',
@@ -1873,7 +1877,8 @@ window.__ModuleLoader__.load({
       'panel.kinds.claude': 'Claude Code',
       'panel.kinds.codex': 'Codex CLI',
       'panel.kinds.workbuddy': 'WorkBuddy / CodeBuddy',
-      'panel.kinds.trae': 'TRAE',
+      'panel.kinds.trae': 'TRAE CLI',
+      'panel.kinds.traeIde': 'TRAE IDE',
       'panel.kinds.antigravity': 'Antigravity',
       'panel.kinds.gemini': 'Gemini CLI',
       'panel.kinds.kimi': 'Kimi Code',

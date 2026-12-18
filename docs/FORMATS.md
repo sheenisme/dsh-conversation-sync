@@ -319,10 +319,24 @@ a numeric `timestamp` and a matching `callId`. Reasoning is not invented.
 
 Everything else falls through to the Codex parser.
 
-**Write.** TRAE uses the Codex writer. TRAE's IDE stores its conversations in an
-encrypted database (`efc957ea …`, not SQLite); those are not read, and the
-`memory/*.jsonl` files under `~/.trae-cn` are keyword summaries rather than
-conversations.
+**Write.** TRAE CLI uses the Codex writer.
+
+**TRAE IDE — international `Trae` / `TRAE SOLO`, China `Trae CN` / `TRAE SOLO CN`.**
+Conversations live in `ModularData/ai-agent/database.db` (older builds:
+`ModularData/ai-chat/database.db`) under the app data directory
+(`~/.config/<App>` on Linux, `~/Library/Application Support/<App>` on macOS,
+`%APPDATA%\<App>` on Windows). The file is a SQLCipher 4 SQLite database
+(AES-256-CBC pages, 4096-byte pages, 80-byte reserve = 16-byte IV + 64-byte
+HMAC-SHA512) encrypted with TRAE's shared application key. `lib/trae-ide.js`
+decrypts the pages into a private temporary snapshot, applies the committed
+WAL frames, and reads `chat_session` + `project` for the list and
+`chat_message` + `chat_message_general` (user text) / `chat_message_task`
+(plan items: `reasoning_content` / `thought` as reasoning, the `finish` tool's
+`params.summary` as the assistant reply) for the messages. Databases without
+`chat_message` fall back to `history_v2.messages.raw_messages`. It is
+**import-only**: writing back into the live encrypted page store is not
+attempted. The `memory/*.jsonl` files under `~/.trae-cn` are keyword summaries,
+not conversations.
 
 ## Antigravity
 

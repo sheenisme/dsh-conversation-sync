@@ -227,7 +227,20 @@ thread 的投影行再 resume。
 
 其余行交给 Codex 解析器。
 
-**写出。** TRAE 使用 Codex 的写出器。TRAE 的 IDE 把会话存在加密数据库里（文件头 `efc957ea …`，不是 SQLite），这部分不读取；`~/.trae-cn` 下的 `memory/*.jsonl` 是关键词摘要，不是对话。
+**写出。** TRAE CLI 使用 Codex 的写出器。
+
+**TRAE IDE——国际版 `Trae` / `TRAE SOLO`，国内版 `Trae CN` / `TRAE SOLO CN`。**
+会话存在应用数据目录下的 `ModularData/ai-agent/database.db`（旧版：
+`ModularData/ai-chat/database.db`；Linux 为 `~/.config/<App>`，macOS 为
+`~/Library/Application Support/<App>`，Windows 为 `%APPDATA%\<App>`）。文件是
+SQLCipher 4 的 SQLite 数据库（AES-256-CBC，4096 字节页，页尾 80 字节保留区 =
+16 字节 IV + 64 字节 HMAC-SHA512），使用 TRAE 共享的应用密钥加密。
+`lib/trae-ide.js` 把各页解密到私有临时快照、并入已提交的 WAL 帧，再从
+`chat_session` + `project` 读取会话列表，从 `chat_message` + `chat_message_general`
+（用户正文）/ `chat_message_task`（plan item：`reasoning_content` / `thought` 作为推理，
+`finish` 工具的 `params.summary` 作为助手回复）读取消息。没有 `chat_message` 的旧库
+会回退到 `history_v2.messages.raw_messages`。**只导入**：不尝试写回活跃的加密页存储。
+`~/.trae-cn` 下的 `memory/*.jsonl` 是关键词摘要，不是对话。
 
 ## Antigravity
 
