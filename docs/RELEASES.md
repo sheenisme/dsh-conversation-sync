@@ -4,6 +4,16 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.3 — 2026-12-18
+
+- **Session trees are shorter by default.** The two session/machine trees now
+  start at 240px (down from the fixed 320px), and the panel's spacing is a
+  little tighter, so more of the bindings area fits in a sidebar-sized window.
+- **Drag to resize them, and the height is remembered.** A grip under the trees
+  resizes both trees between 120px and 640px; releasing the mouse saves the
+  height as the `treeHeight` preference and it is restored the next time the
+  panel opens.
+
 ## 1.2.2 — 2026-12-18
 
 - **Bigger, visible scrollbars; the panel scrolls in the sidebar.** The whole
