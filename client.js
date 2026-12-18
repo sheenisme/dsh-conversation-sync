@@ -23,6 +23,11 @@ window.__ModuleLoader__.load({
     // the select at the top of the bindings area. Kept in sync with
     // BINDING_REFRESH_OPTIONS_HOURS in index.js.
     const BINDING_REFRESH_OPTIONS_MINUTES = [10, 30, 60, 180, 360]
+    // Session-tree height (px): default, and the range the drag handle clamps
+    // to. The value is saved as the `treeHeight` preference when a drag ends.
+    const TREE_HEIGHT_DEFAULT = 240
+    const TREE_HEIGHT_MIN = 120
+    const TREE_HEIGHT_MAX = 640
     // Root-absolute on purpose: the route is served at /api/conversation-sync/rpc
     // (index.js), and every reference plugin registers an absolute path. A
     // relative URL happens to work while the shell is mounted at "/" and 404s
@@ -42,7 +47,7 @@ window.__ModuleLoader__.load({
     // Only semantic tokens: --dsw-static-* would not flip in dark mode, and a
     // literal colour would not follow the theme at all.
     const CSS = `
-.cs-root{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;min-width:0;
+.cs-root{display:flex;flex-direction:column;gap:12px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;min-width:0;
   /* The main panel is a flex column with overflow hidden. Without this the
      whole page cannot scroll when opened from the sidebar icon, and the bottom
      of a long binding list is clipped. In the Settings page the parent is not
@@ -61,10 +66,20 @@ window.__ModuleLoader__.load({
 .cs-root::-webkit-scrollbar-thumb:hover,.cs-paneBody::-webkit-scrollbar-thumb:hover,.cs-scroll::-webkit-scrollbar-thumb:hover{
   background:var(--dsw-alias-scrollbar-hover-l2);background-clip:content-box}
 .cs-paneBody,.cs-scroll{scrollbar-width:auto;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2) transparent}
+/* Drag handle under the session trees: a visible grip, a row-resize cursor
+   and a generous hit area (the visible line is thin). */
+.cs-treeResize{display:flex;align-items:center;justify-content:center;height:16px;margin:-10px 0;cursor:row-resize;
+  touch-action:none;user-select:none;border-radius:var(--dsw-radius-xs);
+  transition:background var(--ds-transition-duration) var(--ds-ease-in-out)}
+.cs-treeResize:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 8%,transparent)}
+.cs-treeResize:focus-visible{outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 35%,transparent)}
+.cs-treeResizeGrip{width:44px;height:4px;border-radius:999px;background:var(--dsw-alias-border-l4);
+  transition:background var(--ds-transition-duration) var(--ds-ease-in-out),width var(--ds-transition-duration) var(--ds-ease-in-out)}
+.cs-treeResize:hover .cs-treeResizeGrip,.cs-treeResize:active .cs-treeResizeGrip{background:var(--dsw-alias-state-business-primary);width:64px}
 /* Header: one soft accent wash, a real title mark, and the one-line promise.
    Every colour is a DSH semantic token (or a color-mix of one), so light and
    dark themes both work and a user theme override is honoured. */
-.cs-head{position:relative;display:flex;flex-direction:column;gap:4px;padding:14px 16px 14px 60px;
+.cs-head{position:relative;display:flex;flex-direction:column;gap:4px;padding:12px 16px 12px 56px;
   border-radius:var(--dsw-radius-lg);
   border:.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,var(--dsw-alias-border-l2));
   background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 11%,var(--dsw-alias-bg-layer-2)) 0%,var(--dsw-alias-bg-layer-2) 46%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 6%,var(--dsw-alias-bg-layer-2)) 100%)}
@@ -156,7 +171,7 @@ window.__ModuleLoader__.load({
 .cs-paneHead{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;
   border-bottom:.5px solid var(--dsw-alias-border-l2);font-size:12px;font-weight:600;
   color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-3)}
-.cs-paneBody{max-height:320px;overflow-y:auto;padding:4px}
+.cs-paneBody{overflow-y:auto;padding:4px}
 .cs-group{display:flex;flex-direction:column}
 .cs-groupRow{display:flex;align-items:center;gap:6px;height:28px;padding:0 6px;border-radius:var(--dsw-radius-xs);
   cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
@@ -363,6 +378,10 @@ window.__ModuleLoader__.load({
       // disables or waits for the other.
       const [refreshingSessions, setRefreshingSessions] = useState(false)
       const [refreshingBindings, setRefreshingBindings] = useState(false)
+      // Height of the two session trees (px). Loaded from the saved preference
+      // and changed by dragging the handle below the trees.
+      const [treeHeight, setTreeHeight] = useState(TREE_HEIGHT_DEFAULT)
+      const treeDrag = useRef(null)
       const [lastResult, setLastResult] = useState(undefined)
       // The host answers 503 "not ready" until its storage is open. That is a
       // loading state, not an empty one: showing "no sessions" for it is what
@@ -684,6 +703,45 @@ window.__ModuleLoader__.load({
           // to be applied here; the host only remembers it.
           applyPlacement?.(next.preferences)
         } catch (e) { setError(e.message) }
+      }
+
+      // Follow the saved tree height once preferences arrive (or change in
+      // another tab), unless the user is in the middle of a drag.
+      useEffect(() => {
+        if (treeDrag.current) return
+        const saved = Number(prefs.treeHeight)
+        if (!Number.isFinite(saved) || saved <= 0) return
+        const next = Math.min(TREE_HEIGHT_MAX, Math.max(TREE_HEIGHT_MIN, Math.round(saved)))
+        setTreeHeight(previous => (previous === next ? previous : next))
+      }, [prefs.treeHeight])
+
+      // Drag the handle under the session trees to resize them. Pointer events
+      // (not mouse events) also cover touch and pen; the value is written to
+      // the preferences store once, when the drag ends.
+      const beginTreeResize = event => {
+        if (event.button !== undefined && event.button !== 0) return
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = treeHeight
+        treeDrag.current = { latest: startHeight }
+        const move = moveEvent => {
+          if (!treeDrag.current) return
+          const next = Math.min(TREE_HEIGHT_MAX, Math.max(TREE_HEIGHT_MIN,
+            Math.round(startHeight + (moveEvent.clientY - startY))))
+          treeDrag.current.latest = next
+          setTreeHeight(next)
+        }
+        const finish = () => {
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', finish)
+          window.removeEventListener('pointercancel', finish)
+          const latest = treeDrag.current?.latest ?? startHeight
+          treeDrag.current = null
+          if (latest !== startHeight) void setPreference({ treeHeight: latest })
+        }
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', finish)
+        window.addEventListener('pointercancel', finish)
       }
 
       // Flicking one machine's switch. Sent as a single-key map so the host
@@ -1398,7 +1456,7 @@ window.__ModuleLoader__.load({
               jsx('span', { className: 'cs-spacer' }),
               jsx('span', { className: 'cs-tag', children: cache.dsh?.length ?? 0 }),
             ] }),
-            jsx('div', { className: 'cs-paneBody', children: renderLeft() }),
+            jsx('div', { className: 'cs-paneBody', style: { height: `${treeHeight}px` }, children: renderLeft() }),
           ] }),
           jsxs('div', { className: 'cs-pane', children: [
             jsxs('div', { className: 'cs-paneHead', children: [
@@ -1406,9 +1464,21 @@ window.__ModuleLoader__.load({
               jsx('span', { className: 'cs-spacer' }),
               jsx('span', { className: 'cs-tag', children: Object.values(cache.external ?? {}).reduce((sum, rows) => sum + (rows?.length ?? 0), 0) }),
             ] }),
-            jsx('div', { className: 'cs-paneBody', ref: rightPane, children: renderRight() }),
+            jsx('div', { className: 'cs-paneBody', style: { height: `${treeHeight}px` }, ref: rightPane, children: renderRight() }),
           ] }),
         ] }),
+
+        // Drag this handle to resize the two session trees; the new height is
+        // saved as the treeHeight preference when the drag ends.
+        jsx('div', {
+          className: 'cs-treeResize',
+          role: 'separator',
+          'aria-orientation': 'horizontal',
+          'aria-label': t('panel.resizeTrees'),
+          title: t('panel.resizeTreesHint'),
+          onPointerDown: beginTreeResize,
+          children: jsx('span', { className: 'cs-treeResizeGrip' }),
+        }),
 
         selection,
 
@@ -1576,6 +1646,8 @@ window.__ModuleLoader__.load({
       'panel.autoRefreshMinutes': '{minutes} min',
       'panel.bindingRefresh': 'Refresh every',
       'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. Status only: it never syncs — syncing happens only when you press Sync now.',
+      'panel.resizeTrees': 'Drag to resize the session lists',
+      'panel.resizeTreesHint': 'Drag to resize the session lists; the height is saved automatically.',
       'panel.cacheAge': 'machine list scanned {when}',
       'panel.cacheStale': 'machine list may be out of date — scanning again',
       'panel.cacheRestored': 'machine list restored from disk',
@@ -1710,6 +1782,8 @@ window.__ModuleLoader__.load({
       'panel.autoRefreshMinutes': '{minutes} 分钟',
       'panel.bindingRefresh': '刷新间隔',
       'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。',
+      'panel.resizeTrees': '拖动调整会话列表高度',
+      'panel.resizeTreesHint': '拖动调整会话列表高度，松开后自动保存。',
       'panel.cacheAge': '机器列表扫描于 {when}',
       'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
       'panel.cacheRestored': '机器列表来自磁盘缓存',

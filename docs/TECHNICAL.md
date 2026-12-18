@@ -153,8 +153,10 @@ enabled binding; the **Refresh bindings** button calls
 status-only and never write; syncing is always the explicit `sync` RPC. After
 every sync completes, the binding it touched is refreshed once more through the
 same `refreshBindingsStatus()` helper, so the "newer side" column reflects the
-post-sync state. All timers and SFTP connections are disposed when the plugin is
-disabled.
+post-sync state. The session-tree height is the `treeHeight` preference
+(default 240px, clamped to 120–640px): the drag handle under the trees writes it
+through `setPreferences` when the drag ends. All timers and SFTP connections are
+disposed when the plugin is disabled.
 
 ## Automatic rollback / failure diagnosis
 
@@ -318,7 +320,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 390 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 391 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`

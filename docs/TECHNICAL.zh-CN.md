@@ -122,7 +122,9 @@ Codex 的 rollout 还会把每个用户回合写成 `event_msg` 行（它的列�
 检查是否到期，到期就重新比较每个已勾选且启用的绑定两端；**刷新绑定** 按钮调用
 `refreshBindings`，立刻对所有绑定做同一件事。两者都只更新状态、绝不写入；同步始终是显式
 的 `sync` RPC。每次同步完成后，还会通过同一个 `refreshBindingsStatus()` 对刚同步的绑定
-再刷新一次，因此“较新一侧”反映的是同步之后的状态。插件停用时会释放所有定时器与 SSH 连接。
+再刷新一次，因此“较新一侧”反映的是同步之后的状态。会话树高度是 `treeHeight` 偏好
+（默认 240px，限制在 120–640px）：拖动会话树下方的握柄，松开时通过 `setPreferences`
+保存。插件停用时会释放所有定时器与 SSH 连接。
 
 ## 自动回滚 / 失败诊断
 
@@ -247,7 +249,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 390 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 391 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，

@@ -94,6 +94,15 @@ const BINDING_REFRESH_DEFAULT_HOURS = 1
 /** The five intervals the binding-refresh control offers, in hours. */
 const BINDING_REFRESH_OPTIONS_HOURS = [10 / 60, 30 / 60, 1, 3, 6]
 /**
+ * Height of the two session trees (the scrollable DSH / machine panes), in
+ * pixels. The default is deliberately modest so a long binding list fits on a
+ * sidebar-sized window; the user can drag the handle under the trees to resize
+ * them and the value is saved as a preference.
+ */
+const TREE_HEIGHT_DEFAULT = 240
+const TREE_HEIGHT_MIN = 120
+const TREE_HEIGHT_MAX = 640
+/**
  * How long one machine's finished scan stays usable.
  *
  * Two minutes, not the 15 seconds the whole-cache TTL used, because the point
@@ -235,6 +244,11 @@ const DEFAULT_PREFERENCES = {
    */
   bindingRefreshHours: BINDING_REFRESH_DEFAULT_HOURS,
   /**
+   * Height of the two session trees, in pixels (120..640, default 240). Saved
+   * when the user finishes dragging the handle under the trees.
+   */
+  treeHeight: TREE_HEIGHT_DEFAULT,
+  /**
    * One-time flag: older builds stored `autoSync: false` on every binding they
    * created, so those bindings would never run in the background after this
    * upgrade unless switched on once. New bindings default to true.
@@ -254,6 +268,7 @@ async function readPreferences() {
         : {},
       scanRefreshHours: normalizeRefreshHours(parsed?.scanRefreshHours),
       bindingRefreshHours: normalizeBindingRefreshHours(parsed?.bindingRefreshHours),
+      treeHeight: normalizeTreeHeight(parsed?.treeHeight),
       autoSyncDefaultApplied: parsed?.autoSyncDefaultApplied === true,
     }
   } catch {
@@ -290,6 +305,13 @@ function normalizeBindingRefreshHours(value, fallback = BINDING_REFRESH_DEFAULT_
     if (Math.abs(option - hours) < Math.abs(best - hours)) best = option
   }
   return best
+}
+
+/** Clamp the session-tree height preference to a usable pixel range. */
+function normalizeTreeHeight(value, fallback = TREE_HEIGHT_DEFAULT) {
+  const height = Number(value)
+  if (!Number.isFinite(height) || height <= 0) return fallback
+  return Math.round(Math.min(TREE_HEIGHT_MAX, Math.max(TREE_HEIGHT_MIN, height)))
 }
 
 async function writePreferences(next) {
@@ -2094,6 +2116,9 @@ export async function apply(ctx, config = {}) {
           bindingRefreshHours: body.bindingRefreshHours === undefined
             ? current.bindingRefreshHours
             : normalizeBindingRefreshHours(body.bindingRefreshHours),
+          treeHeight: body.treeHeight === undefined
+            ? current.treeHeight
+            : normalizeTreeHeight(body.treeHeight),
           autoSyncDefaultApplied: current.autoSyncDefaultApplied,
         }
         await writePreferences(next)

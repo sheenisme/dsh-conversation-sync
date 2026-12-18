@@ -119,6 +119,10 @@ binding list is always reachable. The session and machine trees and the
 bindings table keep their own scrollbars, now 12px wide and higher-contrast so
 they are easy to find.
 
+The two session trees start at 240px high. Drag the grip under them to resize
+them (120–640px); the new height is saved as the `treeHeight` preference as soon
+as the drag ends, so it is still there the next time the panel opens.
+
 ## The strip at the top
 
 Above the trees sits a quiet status strip: a coloured dot (green ready, blue

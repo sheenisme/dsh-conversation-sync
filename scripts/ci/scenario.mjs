@@ -608,6 +608,17 @@ const scenarios = {
     const initial = await rpc({ action: 'preferences' })
     assert(initial.preferences?.sidebarEntry !== false, `the sidebar entry is off by default: ${JSON.stringify(initial)}`)
     assert(initial.preferences?.settingsEntry !== false, `the Settings entry is off by default: ${JSON.stringify(initial)}`)
+    // The session-tree height is a saved preference: 240px by default, and
+    // clamped to 120..640px so a drag cannot collapse or explode the trees.
+    assert(initial.preferences?.treeHeight === 240, `the session trees do not default to 240px: ${JSON.stringify(initial)}`)
+    const resized = await rpc({ action: 'setPreferences', treeHeight: 320 })
+    assert(resized.preferences?.treeHeight === 320, `the tree height did not persist: ${JSON.stringify(resized)}`)
+    const clampedLow = await rpc({ action: 'setPreferences', treeHeight: 10 })
+    assert(clampedLow.preferences?.treeHeight === 120, `a tiny tree height was not clamped: ${JSON.stringify(clampedLow)}`)
+    const clampedHigh = await rpc({ action: 'setPreferences', treeHeight: 9999 })
+    assert(clampedHigh.preferences?.treeHeight === 640, `a huge tree height was not clamped: ${JSON.stringify(clampedHigh)}`)
+    const resizedBack = await rpc({ action: 'setPreferences', treeHeight: 240 })
+    assert(resizedBack.preferences?.treeHeight === 240, `the tree height could not be restored: ${JSON.stringify(resizedBack)}`)
 
     const off = await rpc({ action: 'setPreferences', sidebarEntry: false })
     assert(off.preferences?.sidebarEntry === false, `setPreferences did not persist: ${JSON.stringify(off)}`)

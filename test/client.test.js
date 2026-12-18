@@ -390,3 +390,28 @@ test('client: the direction options are auto, newer-wins, in and out; newer-wins
   // performs the same two-way incremental sync.
   assert.match(clientSource, /binding\.direction === 'both' \? 'auto' : binding\.direction/)
 })
+
+
+test('client: the session trees are resizable with a drag handle whose height is saved as a preference', async () => {
+  const { source: clientSource, dictionaries } = await loadClient()
+  const dict = dictionaries['conversation-sync']
+  for (const locale of ['en', 'zh']) {
+    for (const key of ['panel.resizeTrees', 'panel.resizeTreesHint']) {
+      assert.ok(dict[locale][key], `${locale} needs ${key}`)
+    }
+  }
+  // Default 240px (smaller than the old fixed 320px) and the 120..640 clamp.
+  assert.match(clientSource, /TREE_HEIGHT_DEFAULT = 240/)
+  assert.match(clientSource, /TREE_HEIGHT_MIN = 120/)
+  assert.match(clientSource, /TREE_HEIGHT_MAX = 640/)
+  // Both pane bodies take the state-driven height; a drag handle sits under them.
+  assert.match(clientSource, /className: 'cs-paneBody', style: \{ height: `\$\{treeHeight\}px` \}, children: renderLeft\(\)/)
+  assert.match(clientSource, /className: 'cs-paneBody', style: \{ height: `\$\{treeHeight\}px` \}, ref: rightPane/)
+  assert.match(clientSource, /className: 'cs-treeResize'/)
+  assert.match(clientSource, /onPointerDown: beginTreeResize/)
+  assert.match(clientSource, /window\.addEventListener\('pointermove', move\)/)
+  // The height is persisted through the preferences RPC when the drag ends.
+  assert.match(clientSource, /setPreference\(\{ treeHeight: latest \}\)/)
+  assert.match(clientSource, /prefs\.treeHeight/)
+  assert.match(clientSource, /\.cs-treeResize\{/)
+})
