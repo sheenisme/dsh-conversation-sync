@@ -78,34 +78,12 @@ OpenCode and the DeepSeek export are **import-only**: OpenCode keeps sessions in
 a live SQLite database, and an export ZIP is a snapshot rather than a
 conversation the tool can resume.
 
-Each tool gets a different line shape, and syncing has to respect it: a Claude
-Code file needs `parentUuid` chains and `tool_use`/`tool_result` blocks, a Codex
-rollout needs `session_meta` plus ascending `ordinal` values, and a Gemini file
-is a patch log whose `$set` lines replace the whole message list. Compressed
-rollouts (`.jsonl.zst`) are read as-is — Codex packs older sessions in place.
+Each tool has its own on-disk format — line shapes, tool-call pairing, compressed
+rollouts, title records, and how Codex and Antigravity make an exported
+conversation visible in their own UI. Those per-tool rules live in
+[docs/FORMATS.md](docs/FORMATS.md) and are not repeated here.
 
-Codex needs one extra step after an export: its editor picker lists sessions
-from `state_5.sqlite` and never scans the rollout directory, and the "rescan"
-listing does not fill that table — it is a one-shot migration that runs once per
-install. So the plugin has Codex resume the thread (`thread/resume`), which
-writes both the row the picker queries and the turn projection the transcript
-pane reads, and confirms with the same listing the editor sends. The resume
-names the target machine's own `model_provider`, because a row whose provider
-is not the one that machine has active is listed as absent. Without this step
-the conversation is on disk but not in the picker. The exact rules, per tool and
-per field, are in [docs/FORMATS.md](docs/FORMATS.md).
-
-### Antigravity: the transcript is only a mirror
-
-Antigravity's IDE lists and opens a conversation from its SQLite step store
-(`conversations/<id>.db`, plus `conversation_summaries.db` and
-`agyhub_summaries_proto.pb`), not from `transcript.jsonl`. An export therefore
-writes both: the transcript mirror keeps its monotonic `step_index`, and the
-new user/model turns are appended to the database as protobuf `Step` rows using
-the last real rows of the same kind as templates. Malformed user rows left by
-older builds are repaired on the next sync.
-
-### Refresh cadence
+## Refresh cadence
 
 Two schedules are independent, and so are their controls — each has its own
 interval and its own manual button in the panel:

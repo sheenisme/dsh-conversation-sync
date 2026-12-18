@@ -357,6 +357,15 @@ re-wrapped, `thinking` on the model step when reasoning exists, tool calls as
 `TOOL_RESULT` step with `call_id` (readable by this plugin; real Antigravity
 2.40's `GENERIC` / `DONE` shape is accepted on import as well).
 
+**The transcript is only a display mirror.** Antigravity's IDE lists and opens a
+conversation from its SQLite step store (`conversations/<id>.db`, plus
+`conversation_summaries.db` and `agyhub_summaries_proto.pb`), not from
+`transcript.jsonl`. An export therefore writes both: the transcript mirror keeps
+its monotonic `step_index`, and the new user/model turns are appended to the
+database as protobuf `Step` rows using the last real rows of the same kind as
+templates. Malformed user rows left by older builds are repaired on the next
+sync.
+
 ## Gemini CLI
 
 **Read.** A Gemini session is not a list of messages, it is a **patch log**. The

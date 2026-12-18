@@ -66,28 +66,11 @@ dsh plugin --profile <name> add dsh-conversation-sync
 OpenCode 和 DeepSeek 导出是**只导入**的：OpenCode 的会话在一个活跃的 SQLite 库里，
 而导出 ZIP 是快照，不是工具能继续的对话。
 
-每种工具的行格式都不一样，同步必须按各自的格式来：Claude Code 的文件需要
-`parentUuid` 链和 `tool_use`/`tool_result` 块，Codex 的 rollout 需要 `session_meta`
-和递增的 `ordinal`，Gemini 的文件是补丁日志，`$set` 行会整份替换消息列表。压缩过的
-rollout（`.jsonl.zst`）直接读取——Codex 会把旧会话就地压掉，不读它就等于漏掉大部分会话。
+每种工具都有自己的磁盘格式——行结构、工具调用配对、压缩 rollout、标题记录，以及
+Codex / Antigravity 如何让导出的会话出现在各自界面里。这些逐工具的规则统一写在
+[docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)，这里不再重复。
 
-Codex 在导出之后还需要一步：它的编辑器选择器从 `state_5.sqlite` 读会话列表，从不扫描
-rollout 目录；而所谓「重扫」的那次列表是每台机器只跑一次的迁移，补不上这张表。所以插件改让
-Codex 把这个 thread resume 一遍（`thread/resume`），它才会写下选择器要查的那一行、以及对话
-面板要读的轮次投影，再用编辑器自己发的那份列表做收据。resume 会点名目标机自己的
-`model_provider`，因为 provider 与那台机器当前激活值不一致的行，在选择器里等同缺席。少了这一步，
-对话就在磁盘上、却不在选择器里。逐工具、逐字段的规则见
-[docs/FORMATS.zh-CN.md](docs/FORMATS.zh-CN.md)。
-
-### Antigravity：transcript 只是展示镜像
-
-Antigravity IDE 的会话列表和打开内容来自 SQLite 步骤库（`conversations/<id>.db`、
-`conversation_summaries.db` 与 `agyhub_summaries_proto.pb`），而不是
-`transcript.jsonl`。所以导出会同时写两处：transcript 镜像保持 `step_index`
-单调递增；新增的用户/模型轮次以 protobuf `Step` 行的形式追加进数据库，模板取自
-最近的真实同类行。旧版本遗留的畸形用户行会在下一次同步时自动修复。
-
-### 刷新节奏
+## 刷新节奏
 
 两条时间表彼此独立，在面板上也有各自独立的位置、间隔和按钮：
 

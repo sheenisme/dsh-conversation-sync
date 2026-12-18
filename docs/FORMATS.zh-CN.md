@@ -249,6 +249,8 @@ thread 的投影行再 resume。
 
 **写出。** `step_index` 递增，`source`/`type` 用同样的组合，用户正文重新包上，有推理时在模型步骤写 `thinking`，工具调用作为模型步骤上的 `tool_calls`（`{name, args}`），工具输出作为 `SYSTEM` / `TOOL_RESULT` 步骤（带 `call_id`，本插件可回读；真实 2.40 的 `GENERIC` / `DONE` 形态也已兼容导入）。
 
+**会话列表与 SQLite 步骤库（transcript 只是展示镜像）。** Antigravity IDE 的会话列表和打开内容来自 SQLite 步骤库（`conversations/<id>.db`、`conversation_summaries.db` 与 `agyhub_summaries_proto.pb`），而不是 `transcript.jsonl`。所以导出会同时写两处：transcript 镜像保持 `step_index` 单调递增；新增的用户/模型轮次以 protobuf `Step` 行的形式追加进数据库，模板取自最近的真实同类行。旧版本遗留的畸形用户行会在下一次同步时自动修复。
+
 ## Gemini CLI
 
 **读。** Gemini 的会话不是消息列表，而是**补丁日志**。第一行是元数据——
