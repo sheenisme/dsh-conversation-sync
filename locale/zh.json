@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "会话同步",
-    "description": "基于 ~/.ssh/config 自动发现本机与 Remote-SSH 机器（含跳板机），双向同步会话；支持导入 Claude Code、Codex CLI、通用 JSONL 和 DeepSeek 导出。",
+    "description": "在 DeepSeek Harness 与 Claude Code、Codex CLI、Antigravity 等工具之间双向同步会话，支持本机与 Remote-SSH 机器（含跳板机）。会话刷新与绑定刷新各自独立，拥有各自的按钮和间隔。",
     "detail": "docs/TECHNICAL.zh-CN.md"
   },
   "summary": "会话同步"

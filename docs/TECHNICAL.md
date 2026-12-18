@@ -136,11 +136,20 @@ on the left"* — it used to return `written: 0` as if the export had succeeded.
 **`both`** runs both directions in one binding. `dshSyncId` tags plus DSH
 sequence watermarks prevent infinite echo.
 
-**Automatic sync.** A global 2 s poll tick runs every enabled binding whose
-`pollMs` interval has elapsed; `session/event` marks affected bindings dirty
-for immediate processing. A separate 30 s tick refreshes machine discovery.
-Polling and discovery timers, plus all SFTP connections, are disposed when the
-plugin is disabled.
+**Refresh cadence.** There are two independent schedules, with two independent
+controls in the panel. **Session refresh** (`scanRefreshHours`, default 12h) is
+checked by a 30 s tick and, when due, rescans the enabled machines and re-reads
+the DSH session list; the **Refresh sessions** button calls
+`sessions {force:true, wait:false}`, which starts that rescan without blocking
+the window. **Binding refresh** (`bindingRefreshHours`, default 1h) is checked
+by the `pollIntervalMs` tick and, when due, re-compares both sides of every
+checked, enabled binding; the **Refresh bindings** button calls
+`refreshBindings`, which does the same immediately for every binding. Both are
+status-only and never write; syncing is always the explicit `sync` RPC. After
+every sync completes, the binding it touched is refreshed once more through the
+same `refreshBindingsStatus()` helper, so the "newer side" column reflects the
+post-sync state. All timers and SFTP connections are disposed when the plugin is
+disabled.
 
 ## Automatic rollback / failure diagnosis
 
@@ -304,7 +313,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 277 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 388 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -342,23 +351,26 @@ that unit fixtures cannot:
 | `install-dsh.mjs` | installs one DSH version so it can actually run under plain Node — it reads `@deepseek-ai/dsh-app-boot`'s peer ranges from the registry, because npm does not install the peers of a transitive package |
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings` — the user journey over the real RPC surface |
+| `recent-versions.mjs` | resolves the CI matrix from npm: the 3 newest stable (final/rc) and 3 newest dev (alpha/beta) DSH releases, skipping known-broken ones and reading each release's Node requirement |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings`, `continuation` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
 | Job | What it proves |
 | --- | --- |
 | `unit` | the pure modules behave, on the oldest supported Node (24.9.0) and the latest 24.x |
-| `compatibility` | the plugin activates and imports a conversation on each of the **five most recent DSH releases** |
-| `functional` | the user journey on the two newest releases: import, export, all five tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, and a full discover-and-import over the SSH transport |
+| `compatibility` | the plugin activates and imports a conversation on the **3 newest stable + 3 newest dev DSH releases** |
+| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, and multi-round bidirectional continuation on Codex CLI, Claude Code and Antigravity |
 
 A version counts as supported only when `boot-check` exits 0, which requires both
 that no bundle failed to activate and that a conversation really landed in a DSH
 session. The version list is resolved at run time by
 `scripts/ci/recent-versions.mjs` rather than pinned in the workflow, so the
-matrix cannot silently rot; a release that is genuinely broken upstream is
-listed in that script's `BROKEN` map with a reason and surfaces as a CI warning
-instead of a red job.
+matrix cannot silently rot: it takes the newest 3 releases of the stable channel
+(final and `-rc.*`) and the newest 3 of the dev channel (`-alpha.*`, `-beta.*`)
+by publish time. A release that is genuinely broken upstream is listed in that
+script's `BROKEN` map with a reason, is skipped without consuming its channel's
+quota, and surfaces as a CI warning instead of a red job.
 
 Running the harness locally against any installed DSH:
 
@@ -414,11 +426,26 @@ file received content; that is the only level at which the bug is observable.
 
 The `bindings` scenario covers the binding contract, none of which a unit test
 can reach: a new binding is manual (`autoSync === false`) and checked, the
-listing reports which side is newer, unchecking removes the binding from a bulk
-run (the witness is its `lastSyncAt`, since pairing performs the first sync
-itself), re-checking puts it back and writes a non-empty file, and direction
-`auto` does nothing when nothing changed but imports as soon as the source is
-appended to.
+session refresh defaults to 12 hours and binding status refresh to 1 hour, the
+listing reports which side is newer, `refreshBindings` re-compares without
+syncing, a completed sync returns a fresh comparison for the binding it touched,
+unchecking removes the binding from a bulk run (the witness is its `lastSyncAt`,
+since pairing performs the first sync itself), re-checking puts it back and
+writes a non-empty file, and direction `auto` does nothing when nothing changed
+but runs both incremental legs as soon as the source is appended to.
+
+The `continuation` scenario drives repeated follow-ups on **Codex CLI, Claude
+Code and Antigravity** in both directions. Each round appends a native
+follow-up to the external tool's transcript and syncs it into DSH; then a repeat
+sync must be a no-op; then DSH itself grows (through another transcript imported
+into the same session, exactly what a user's own turn does to the log) and the
+primary binding must export that turn in the tool's own native shape exactly
+once without importing an echo. Two rounds run per tool. This scenario exposed a
+real comparison bug: DSH seeds a session with metadata events stamped at
+wall-clock time, while an imported follow-up carries the transcript's own older
+timestamp, so the newest event time does not move even though the log grew.
+`state.dshEventCountAtSync` records the log's event count at the last sync and
+`compareSides()` treats any change in that count as DSH having moved.
 
 ## A title is part of the conversation
 
@@ -602,9 +629,21 @@ rather than one "bidirectional" switch:
   cursor (`state.dshSeqs` for the import, `state.outSeqs` for the export) and only
   appends what the other side does not already have. Running it twice adds
   nothing, so no comparison is needed or wanted.
-- **`auto` — the newer copy wins.** Only one leg runs, chosen by
-  `compareSides()`; when the two sides are in step the result is `none` and
-  nothing is written at all.
+- **`auto` — two-way incremental.** The default. When either side changed since
+  the last sync, both legs run as incremental appends (export first, then
+  import); when the two sides are in step the result is `none` and nothing is
+  written. It never picks a single "newer" winner, because follow-ups made on
+  both sides between two syncs must both survive.
+
+The order inside a two-sided sync matters: **export runs before import**. Export
+first advances `state.outSeqs` past every DSH message that was waiting; if import
+ran first it appended the external tool's new messages and then moved the export
+cursor to the end of the log, silently skipping DSH follow-ups that predated the
+sync. `appendSession` also reads the live log's current length as the next seq
+instead of trusting `state.dshSeqs` (which only tracks imports and goes stale as
+soon as the user continues the conversation), so a second follow-up import is
+appended after the user's own turns rather than rejected with an append-seq
+mismatch.
 
 A real bug lived here until a scenario caught it: `state.outSeqs[sessionId]` was
 recorded as the **last exported seq**, while `readDshSessionMessages({fromSeq})`
@@ -658,17 +697,24 @@ sidebar ask for the glyph.
 
 `lib/newer.js` decides the direction from a comparison, and the comparison is
 anchored on `lastSyncAt` plus the stamps recorded at the last successful sync
-(the file's mtime and size, and the newest DSH event time), not on a direct
-comparison of the two timestamps.
+(the file's mtime and size, the newest DSH event time, and the DSH log's event
+count), not on a direct comparison of the two timestamps.
 
 The reason is that the two numbers mean different things. A DSH event's `time`
 is the conversation's own timestamp, so importing a year-old rollout writes
 year-old stamps; a file's `mtime` is when it landed on that disk, so a copy makes
 ancient content look new. Comparing them directly declares a freshly copied old
-file the winner forever, and the next automatic sync re-imports it on every poll
+file the winner forever, and the next comparison re-imports it on every poll
 — which is exactly what happened: a fixture whose conversation was 329 days old
 was reported as "the source changed 329d after DSH did" because its mtime was
 recent.
+
+The event count matters because event time alone cannot witness an imported
+follow-up: DSH writes session-seed metadata at wall-clock time, while an
+imported message carries the transcript's own (often older) timestamp, so the
+newest event time may not move even though the log grew. Any change in
+`state.dshEventCountAtSync` therefore counts as DSH having moved; the time
+comparison remains for sessions last synced before the count was recorded.
 
 Asking *did this side change since the last sync?* is symmetric and has no such
 failure mode. Two consequences are pinned by tests:

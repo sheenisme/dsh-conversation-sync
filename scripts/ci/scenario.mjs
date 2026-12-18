@@ -22,7 +22,8 @@
  *   ssh       a session on a "remote" host is discovered and imported over ssh
  *   safety    pre-flight refusal, pre-sync backup, append continuation, "both"
  *   placements the two entry switches default on and toggle independently
- *   bindings  automatic and hourly by default, the checkbox gates syncing, newer side wins
+ *   bindings  manual sync, hourly status-only refresh, checkbox gates syncing, auto is two-way incremental
+ *   continuation  repeated follow-ups import on Codex, Claude Code and Antigravity
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -113,13 +114,22 @@ const scenarios = {
     // the CLI reopens the session itself, so the envelope it depends on
     // (parentUuid chain, cwd, model-bearing assistant message, real blocks)
     // has to be there.
-    const first = lines[0]
+    // Real Claude Code transcripts open with the mode/permission-mode header
+    // lines and store a title as a custom-title record; those are not part of
+    // the message chain. The chain is the user/assistant lines themselves.
+    assert(lines[0]?.type === 'mode' && lines[1]?.type === 'permission-mode',
+      `the Claude Code header lines are missing: ${JSON.stringify(lines.slice(0, 2).map(line => line.type))}`)
+    assert(lines.some(line => line.type === 'custom-title' && line.customTitle),
+      'the exported Claude Code file lost its custom-title record')
+    const chain = lines.filter(line => line.type === 'user' || line.type === 'assistant')
+    assert(chain.length > 0, 'the exported Claude Code file has no conversation lines')
+    const first = chain[0]
     assert(first.parentUuid === null, `the first line does not start the parent chain: ${JSON.stringify(first.parentUuid)}`)
     assert(first.cwd, `exported lines carry no cwd: ${JSON.stringify(first.cwd)}`)
     assert(first.sessionId, `exported lines carry no sessionId`)
-    for (let i = 1; i < lines.length; i += 1) {
-      assert(lines[i].parentUuid === lines[i - 1].uuid,
-        `line ${i} does not chain to the line before it: ${JSON.stringify({ prev: lines[i - 1].uuid, self: lines[i].parentUuid })}`)
+    for (let i = 1; i < chain.length; i += 1) {
+      assert(chain[i].parentUuid === chain[i - 1].uuid,
+        `line ${i} does not chain to the line before it: ${JSON.stringify({ prev: chain[i - 1].uuid, self: chain[i].parentUuid })}`)
     }
     const assistant = lines.find(line => line.type === 'assistant')
     assert(assistant?.message?.model, `the assistant line has no model: ${JSON.stringify(assistant?.message)}`)
@@ -624,7 +634,7 @@ const scenarios = {
 
     // A fresh binding is checked and its status refresh runs hourly. The
     // hourly cadence only re-compares the two sides; it must never sync. The
-    // machine scan has its own independent 24-hour preference.
+    // session scan has its own independent 12-hour preference.
     const listed = await rpc({ action: 'bindings' })
     const stored = (listed.bindings ?? []).find(item => item.id === binding.id)
     assert(stored, `the binding disappeared: ${JSON.stringify(listed.bindings)}`)
@@ -633,7 +643,15 @@ const scenarios = {
     assert(stored.checked !== false, `a new binding starts unchecked: ${JSON.stringify(stored)}`)
     const prefs = await rpc({ action: 'preferences' })
     assert(prefs.preferences?.bindingRefreshHours === 1, `binding status refresh does not default to 1h: ${JSON.stringify(prefs)}`)
-    assert(prefs.preferences?.scanRefreshHours === 24, `machine scan does not default to 24h: ${JSON.stringify(prefs)}`)
+    assert(prefs.preferences?.scanRefreshHours === 12, `session refresh does not default to 12h: ${JSON.stringify(prefs)}`)
+
+    // The panel's own "Refresh bindings" button: explicit, unconditional and
+    // status-only. It returns a fresh comparison for every binding and must not
+    // sync anything.
+    const refreshed = await rpc({ action: 'refreshBindings' })
+    assert(refreshed.refreshed >= 1, `refreshBindings refreshed nothing: ${JSON.stringify(refreshed)}`)
+    assert(refreshed.comparisons?.[binding.id]?.newer,
+      `refreshBindings returned no comparison for the binding: ${JSON.stringify(refreshed)}`)
 
     // The info bar needs a version and an activity trail: without them a stale
     // host (client reloaded, host not restarted) is invisible, and a click has
@@ -680,6 +698,11 @@ const scenarios = {
     const ran = await rpc({ action: 'sync' })
     const entry = (ran.results ?? []).find(item => item.id === outId)
     assert(entry, `a checked binding was skipped by a bulk run: ${JSON.stringify(ran.results)}`)
+    // After a sync completes, the binding's status is refreshed automatically
+    // once, so the panel's "newer side" column cannot keep showing the state
+    // from before the write.
+    assert(ran.comparisons?.[outId]?.newer,
+      `sync did not refresh the binding status afterwards: ${JSON.stringify(ran.comparisons)}`)
     const text = await fs.readFile(target, 'utf8')
     assert(text.trim().length > 0, 'the checked binding reported a sync but wrote nothing')
 
@@ -694,15 +717,19 @@ const scenarios = {
     assert(autoResult.direction === 'none' && autoResult.skipped,
       `a repeat auto sync did work when nothing had changed: ${JSON.stringify(autoResult)}`)
 
-    // Then the source is edited, so auto must pick import on its own.
+    // Then the source is edited, so auto must catch up. Auto is a two-way
+    // incremental sync: it runs both legs (export anything DSH added, import
+    // anything the source added) instead of picking a single winner.
     await fs.appendFile(target, JSON.stringify({
       type: 'user', timestamp: new Date().toISOString(),
       message: { role: 'user', content: [{ type: 'text', text: 'edited on the machine' }] },
     }) + '\n')
     const auto2 = await rpc({ action: 'sync', id: outId })
     const auto2Result = auto2.results?.[0] ?? auto2
-    assert(auto2Result.direction === 'in',
-      `auto did not import after the source was edited: ${JSON.stringify(auto2Result)}`)
+    assert(auto2Result.direction === 'both',
+      `auto did not run both incremental legs after the source was edited: ${JSON.stringify(auto2Result)}`)
+    assert((auto2Result.imported ?? 0) > 0,
+      `auto did not import the edited source: ${JSON.stringify(auto2Result)}`)
     const autoResult2 = auto2Result
 
     // Select-all is one round trip and must be reversible.
@@ -769,7 +796,7 @@ const scenarios = {
     assert(/\/wd_[a-z0-9]+_[0-9a-f]{12}\/ses_[0-9a-f-]{36}\/agents\/main\/wire\.jsonl$/.test(kim.path),
       `kimi suggestion is outside wd_<project>_<hash>/ses_<id>/agents/main: ${kim.path}`)
     assert(kim.stateDir, `kimi suggestion carries no state directory: ${JSON.stringify(kim)}`)
-    log(`bindings ok: hourly status-only refresh, checkbox gated, repeat auto was a no-op, edited source imported`)
+    log(`bindings ok: 12h sessions / 1h status-only bindings, manual refresh, post-sync refresh, checkbox gated, repeat auto was a no-op, edited source imported`)
     return {
       autoSync: stored.autoSync,
       pollMs: stored.pollMs,
@@ -904,8 +931,16 @@ const scenarios = {
     // stay at zero, so a 6-record import produced 14 duplicate ordinals and a
     // second copy of every message in the file Codex then reads.
     const roundTrip = (await fs.readFile(bothTarget, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
-    assert(roundTrip.length === seeded,
+    // A stripped rollout can lose an unverifiable reasoning row to the official
+    // backend repair, so the count may shrink by one; it must never GROW from
+    // re-exporting what was just imported.
+    assert(roundTrip.length <= seeded,
       `a both-direction sync appended a second copy of what it just imported: ${seeded} -> ${roundTrip.length} record(s)`)
+    const roundTripUsers = roundTrip
+      .filter(line => line.payload?.type === 'message' && line.payload.role === 'user')
+      .map(line => JSON.stringify(line.payload.content))
+    assert(new Set(roundTripUsers).size === roundTripUsers.length,
+      `a both-direction sync duplicated a user message in the rollout: ${JSON.stringify(roundTripUsers)}`)
     const again = roundTrip.map(line => line.ordinal)
     assert(again.every(value => Number.isInteger(value)), 'the re-written rollout lost an ordinal')
     assert(new Set(again).size === again.length,
@@ -931,6 +966,154 @@ const scenarios = {
 
     log(`codex ok: ${lines.length} row(s), ${turns.length} turn(s), ${items.length} item(s), ordinals unique`)
     return { rows: lines.length, turns: turns.length, items: items.length, historyMode: meta.payload.history_mode }
+  },
+
+  /**
+   * Bidirectional continuation, multiple rounds, on the real sync engine.
+   *
+   * Codex, Claude Code and Antigravity each get a native transcript that keeps
+   * growing in BOTH directions:
+   *   - the external tool continues: two native follow-up rows are appended;
+   *   - DSH continues: another small transcript is imported into the same DSH
+   *     session (exactly what a user's own turn does to the log);
+   *   - every sync runs in the default "auto" direction, which must behave as a
+   *     two-way incremental sync and carry each new turn to the other side once.
+   * Each round also asserts that a repeat sync is a no-op and that neither side
+   * gained a duplicate, so repeated continuation converges instead of echoing.
+   */
+  async continuation(args, rpc) {
+    const stamp = offset => new Date(Date.UTC(2026, 0, 2, 3, 5, offset)).toISOString()
+    const countOf = async id => {
+      const listing = await rpc({ action: 'sessions', force: true })
+      return (listing.dsh ?? []).find(item => item.id === id)?.count ?? 0
+    }
+    // Count a text in the tool's CANONICAL message rows only. Codex, for
+    // example, writes every user message twice on purpose: a response_item
+    // message and an event_msg item_completed projection. Counting raw lines
+    // would call that a duplicate even though Codex reads one message.
+    const canonicalCount = (text, kind, needle) => {
+      let count = 0
+      for (const line of text.split('\n')) {
+        if (!line || !line.includes(needle)) continue
+        let obj
+        try { obj = JSON.parse(line) } catch { continue }
+        const canonical = kind === 'codex'
+          ? obj.type === 'response_item' && obj.payload?.type === 'message'
+          : kind === 'claude'
+            ? (obj.type === 'user' && obj.message?.role === 'user') || obj.type === 'assistant'
+            : obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE'
+        if (canonical && JSON.stringify(obj).includes(needle)) count += 1
+      }
+      return count
+    }
+    const followUps = {
+      codex: (round, text) => [
+        JSON.stringify({ timestamp: stamp(round * 10), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `${text} question ${round}` }] } }),
+        JSON.stringify({ timestamp: stamp(round * 10 + 1), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `${text} answer ${round}` }] } }),
+      ].join('\n') + '\n',
+      claude: (round, text) => [
+        JSON.stringify({ type: 'user', uuid: `u-${round}`, sessionId: 'c0000000-0000-4000-8000-000000000001', timestamp: stamp(round * 10), message: { role: 'user', content: `${text} question ${round}` } }),
+        JSON.stringify({ type: 'assistant', uuid: `a-${round}`, sessionId: 'c0000000-0000-4000-8000-000000000001', timestamp: stamp(round * 10 + 1), message: { role: 'assistant', content: [{ type: 'text', text: `${text} answer ${round}` }] } }),
+      ].join('\n') + '\n',
+      antigravity: (round, text, nextStep) => [
+        JSON.stringify({ step_index: nextStep, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: stamp(round * 10), content: `<USER_REQUEST>${text} question ${round}</USER_REQUEST>` }),
+        JSON.stringify({ step_index: nextStep + 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: stamp(round * 10 + 1), content: `${text} answer ${round}`, model: 'gemini-pro' }),
+      ].join('\n') + '\n',
+    }
+    // A tiny Claude transcript used only to make DSH grow between two syncs,
+    // the same way a user typing a follow-up in DSH does.
+    const dshFollowUp = (kind, round) => [
+      JSON.stringify({ type: 'user', uuid: `dsh-u-${kind}-${round}`, sessionId: 'd0000000-0000-4000-8000-000000000001', timestamp: stamp(round * 10 + 5), message: { role: 'user', content: `DSH follow-up ${kind} question ${round}` } }),
+      JSON.stringify({ type: 'assistant', uuid: `dsh-a-${kind}-${round}`, sessionId: 'd0000000-0000-4000-8000-000000000001', timestamp: stamp(round * 10 + 6), message: { role: 'assistant', content: [{ type: 'text', text: `DSH follow-up ${kind} answer ${round}` }] } }),
+    ].join('\n') + '\n'
+
+    const summary = {}
+    for (const kind of ['codex', 'claude', 'antigravity']) {
+      const format = FORMATS.find(item => item.kind === kind)
+      const label = kind === 'codex' ? 'Codex' : kind === 'claude' ? 'Claude' : 'Antigravity'
+      const dir = path.join(args.home, `continuation-${kind}`)
+      await fs.mkdir(dir, { recursive: true })
+      const target = path.join(dir, kind === 'claude' ? 'c0000000-0000-4000-8000-000000000001.jsonl' : `${kind}-native.jsonl`)
+      await fs.copyFile(path.join(args.fixtures, format.file), target)
+      let nextStep = 0
+      if (kind === 'antigravity') {
+        const lines = (await fs.readFile(target, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+        nextStep = Math.max(...lines.map(line => Number(line.step_index) || 0)) + 1
+      }
+      const paired = await rpc({ action: 'pair', binding: { machineId: 'local', externalPath: target, kind, direction: 'auto', dshSessionIds: [] } })
+      const first = paired.result ?? paired
+      assert(!first.error, `${kind}: first auto sync failed: ${JSON.stringify(first)}`)
+      assert((first.imported ?? 0) > 0, `${kind}: first auto sync imported nothing: ${JSON.stringify(first)}`)
+      const id = (paired.binding ?? first.binding)?.id
+      const sessionId = (paired.binding ?? first.binding)?.dshSessionIds?.[0]
+      assert(id && sessionId, `${kind}: pairing returned no binding/session: ${JSON.stringify(paired)}`)
+      let previous = await countOf(sessionId)
+      assert(previous > 0, `${kind}: the imported DSH session is empty`)
+      let rounds = 0
+      for (const round of [1, 2]) {
+        // (a) The external tool continues: append two native rows.
+        const extra = followUps[kind](round, label, nextStep)
+        await fs.appendFile(target, extra)
+        if (kind === 'antigravity') nextStep += 2
+        const synced = await rpc({ action: 'sync', id })
+        const result = synced.results?.[0] ?? synced
+        assert(!result.error, `${kind}: external follow-up ${round} sync failed: ${JSON.stringify(result)}`)
+        assert(result.direction === 'both', `${kind}: auto follow-up did not run both legs: ${JSON.stringify(result)}`)
+        assert((result.imported ?? 0) > 0, `${kind}: follow-up ${round} imported nothing: ${JSON.stringify(result)}`)
+        const afterImport = await countOf(sessionId)
+        assert(afterImport > previous, `${kind}: DSH did not grow after follow-up ${round} (${previous} -> ${afterImport})`)
+
+        // (b) Nothing changed now: auto must be a no-op (and must not echo the
+        // rows it just imported back into the external file).
+        const beforeNoop = await fs.readFile(target, 'utf8')
+        const noop = await rpc({ action: 'sync', id })
+        const noopResult = noop.results?.[0] ?? noop
+        assert(!noopResult.error, `${kind}: repeat sync failed: ${JSON.stringify(noopResult)}`)
+        assert(noopResult.direction === 'none' && noopResult.skipped,
+          `${kind}: repeat sync was not a no-op after follow-up ${round}: ${JSON.stringify(noopResult)}`)
+        assert(await fs.readFile(target, 'utf8') === beforeNoop, `${kind}: a no-op sync modified the external file`)
+
+        // (c) DSH continues: another transcript imports a user+assistant turn
+        // into the same DSH session (what a user typing in DSH does to the log).
+        const growPath = path.join(dir, `dsh-followup-${round}.jsonl`)
+        await fs.writeFile(growPath, dshFollowUp(kind, round))
+        const grown = await rpc({
+          action: 'pair',
+          binding: { machineId: 'local', externalPath: growPath, kind: 'claude', direction: 'in', dshSessionIds: [sessionId] },
+        })
+        const grownResult = grown.result ?? grown
+        assert(!grownResult.error && (grownResult.imported ?? 0) > 0,
+          `${kind}: growing DSH between imports failed: ${JSON.stringify(grownResult)}`)
+        const afterGrow = await countOf(sessionId)
+        assert(afterGrow > afterImport, `${kind}: DSH did not grow after its own follow-up (${afterImport} -> ${afterGrow})`)
+
+        // (d) The primary binding must now export the DSH-side turn in the
+        // tool's own native shape, exactly once, and must not import an echo.
+        const beforeExport = await fs.readFile(target, 'utf8')
+        const exported = await rpc({ action: 'sync', id })
+        const exportResult = exported.results?.[0] ?? exported
+        assert(!exportResult.error, `${kind}: DSH follow-up ${round} export failed: ${JSON.stringify(exportResult)}`)
+        assert(exportResult.direction === 'both',
+          `${kind}: auto did not run both legs after DSH grew: ${JSON.stringify(exportResult)}`)
+        assert((exportResult.written ?? 0) > 0,
+          `${kind}: DSH follow-up ${round} wrote nothing to ${kind}: ${JSON.stringify(exportResult)}`)
+        const afterExport = await fs.readFile(target, 'utf8')
+        assert(afterExport.length > beforeExport.length, `${kind}: the external file did not grow after exporting DSH's follow-up`)
+        const needle = `DSH follow-up ${kind} question ${round}`
+        assert(canonicalCount(afterExport, kind, needle) === 1,
+          `${kind}: DSH follow-up ${round} appears ${canonicalCount(afterExport, kind, needle)} time(s) in the external file`)
+        assert(canonicalCount(afterExport, kind, `${label} question ${round}`) === 1,
+          `${kind}: external follow-up ${round} appears ${canonicalCount(afterExport, kind, `${label} question ${round}`)} time(s) in the external file`)
+        const afterExportCount = await countOf(sessionId)
+        assert(afterExportCount === afterGrow,
+          `${kind}: exporting DSH's own follow-up changed the DSH message count (${afterGrow} -> ${afterExportCount})`)
+        previous = afterExportCount
+        rounds += 1
+      }
+      summary[kind] = { rounds, messages: previous }
+      log(`${kind} continuation ok: ${rounds} round(s) in both directions, DSH now ${previous} message(s)`)
+    }
+    return summary
   },
 
   /**

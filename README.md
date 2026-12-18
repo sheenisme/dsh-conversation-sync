@@ -20,10 +20,29 @@ over SSH.
 
 1. **Real bidirectional sync.** New messages on either side propagate to the
    other. You choose the direction per pair of sessions: import, export, or
-   either of the two-sided modes.
+   either of the two-sided modes. Codex CLI, Claude Code and Antigravity are
+   covered end-to-end with repeated follow-ups in both directions, and
+   reasoning blocks and tool calls survive the round trip.
 2. **Remote-SSH machines are first-class.** Sessions do not have to live on this
    machine. The plugin reads `~/.ssh/config` and treats the local machine, every
    SSH host, and every **jump host** as a source you can sync with.
+
+## What's new in 1.2.0
+
+- **Two refresh controls.** Session refresh sits above the two trees (12h
+  default) and binding refresh sits under the bindings table (1h default); each
+  has its own interval and its own manual button. After a sync completes, that
+  binding's status is refreshed once automatically.
+- **Richer format fidelity.** Reasoning blocks, tool calls and tool results are
+  preserved across Codex CLI, Claude Code, Antigravity and OpenCode; Claude Code
+  exports carry the CLI's mode headers and a real title record.
+- **Multi-round two-way continuation.** `auto` is a two-way incremental sync:
+  follow-ups made on both sides between two syncs all survive, verified
+  end-to-end for Codex CLI, Claude Code and Antigravity.
+- **CI covers six DSH releases** — the three newest stable and three newest dev
+  releases.
+- **Refreshed panel** with theme-token-based colours and complete English and
+  Chinese copy.
 
 ## Install
 
@@ -103,16 +122,19 @@ older builds are repaired on the next sync.
 
 ### Refresh cadence
 
-Two schedules are independent and configurable in the panel toolbar:
+Two schedules are independent, and so are their controls — each has its own
+interval and its own manual button in the panel:
 
-- **Machine scan** (`scanRefreshHours`, default 24h): discovers which
-  conversations exist on the local machine and the enabled SSH hosts. A scan
-  also starts in the background as soon as the plugin loads, whether or not
-  the panel was ever opened.
-- **Binding refresh** (`bindingRefreshHours`, default 1h): checks bound
-  conversations for new external content. Local DSH message events still sync
-  immediately; new bindings default to automatic sync, and bindings created by
-  older builds are switched on once during the upgrade.
+- **Session refresh** (top of the panel, above the two session trees;
+  `scanRefreshHours`, default **12h**): re-discovers machines and their
+  sessions and re-reads the DSH session list. **Refresh sessions** rescans now.
+  A scan also starts in the background as soon as the plugin loads, whether or
+  not the panel was ever opened.
+- **Binding refresh** (under the bindings table; `bindingRefreshHours`,
+  default **1h**): re-compares both sides of every binding and updates the
+  “newer side” column. **Refresh bindings** compares now. It is status only —
+  it never syncs, and every sync automatically refreshes its binding once
+  after it completes. Syncing itself is always a manual action.
 
 ## Safety
 
@@ -146,10 +168,12 @@ and an entry the plugin cannot recognise is never deleted.
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-277 unit tests cover the pure modules; CI additionally installs the packed plugin
-into five real DSH releases and drives the actual RPC surface through sixteen
-scenarios. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing) for what each CI job
-proves and how to run the harness locally.
+388 unit tests cover the pure modules; CI additionally installs the packed plugin
+into six real DSH releases — the three newest stable releases and the three
+newest dev releases — and drives the actual RPC surface through seventeen
+scenarios, including multi-round bidirectional continuation on Codex CLI,
+Claude Code and Antigravity. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
+for what each CI job proves and how to run the harness locally.
 
 ## License
 

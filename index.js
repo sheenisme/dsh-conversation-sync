@@ -62,15 +62,21 @@ const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 const SCAN_TTL_MS = 15_000
 const SCAN_INTERVAL_MS = 30_000
 /**
- * How often a full background rescan runs, on top of the 30-second timer.
+ * How often a full background session rescan runs, on top of the 30-second
+ * timer.
  *
  * The 30-second timer keeps the cache warm; this is the floor below which a
  * machine's result is treated as too old to show without saying so. It exists
  * as a separate setting because the two questions are different: "is the panel
  * up to date right now" (seconds) and "how much drift am I willing to accept
- * before a rescan is mandatory" (a day, by default, as the user asked).
+ * before a rescan is mandatory" (twelve hours by default, as the user asked).
+ *
+ * Deliberately independent of BINDING_REFRESH_DEFAULT_HOURS below: the session
+ * list and the per-binding status are two different refreshes with two
+ * different buttons in the panel. Changing one cadence must never move the
+ * other.
  */
-const AUTO_REFRESH_DEFAULT_HOURS = 24
+const AUTO_REFRESH_DEFAULT_HOURS = 12
 /**
  * How often bound conversations are checked for new content on the external
  * side. Independent of the machine scan above: a binding is about one
@@ -151,6 +157,12 @@ const stateSchema = z.object({
   // next comparison can ask "did DSH change?" exactly, instead of comparing a
   // conversation's own timestamp against the wall clock.
   dshTimeAtSync: z.number().optional(),
+  // The DSH log's event count at the last completed sync. Event time alone is
+  // not enough: an imported follow-up carries the transcript's own historical
+  // timestamp, which can be OLDER than the wall-clock metadata events DSH
+  // wrote when it seeded the session. The count changes whenever anything is
+  // appended, so it is the exact "did DSH grow?" witness.
+  dshEventCountAtSync: z.number().optional(),
   lastSyncAt: z.number().optional(),
   lastError: z.string().optional(),
   lastFailure: failureSchema.optional(),
@@ -197,20 +209,20 @@ const DEFAULT_PREFERENCES = {
   /**
    * How often to rescan on its own, in hours. 0 switches it off.
    *
-   * The user asked for "a scan that keeps itself current, once a day by
-   * default" rather than a scan that only exists while the panel is open. The
-   * 30-second timer already refreshes the cache while the plugin is loaded;
-   * this is the bound on how stale a result may be before a refresh is treated
-   * as due even if nothing else changed. A day is the default because
-   * conversations, not files, are what a scan lists: they change when someone
-   * talks to an agent, and the polling half of the plugin already catches that
-   * for bound sessions.
+   * The user asked for "a scan that keeps itself current, every twelve hours
+   * by default" rather than a scan that only exists while the panel is open.
+   * The 30-second timer already refreshes the cache while the plugin is
+   * loaded; this is the bound on how stale a result may be before a refresh is
+   * treated as due even if nothing else changed. Conversations, not files, are
+   * what a scan lists: they change when someone talks to an agent, and the
+   * binding-status half of the plugin already catches that for bound sessions.
    */
   scanRefreshHours: AUTO_REFRESH_DEFAULT_HOURS,
   /**
-   * How often bound conversations are polled for new external content, in
-   * hours. 0 switches the periodic poll off. Defaults to one hour, separate
-   * from the machine scan cadence above.
+   * How often bound conversations are re-compared to refresh "which side is
+   * newer", in hours. 0 switches the periodic status refresh off. Defaults to
+   * one hour, separate from the session scan cadence above. This is status
+   * only: it never syncs. Syncing is always a manual action.
    */
   bindingRefreshHours: BINDING_REFRESH_DEFAULT_HOURS,
   /**
@@ -293,9 +305,9 @@ export const Config = Schema.object({
     .default('accept-new')
     .description('SSH host-key policy: accept-new records a fingerprint on first connect, verify rejects unknown hosts, off disables checking.'),
   pollIntervalMs: Schema.natural().min(1000).max(600000).default(2000)
-    .description('How often enabled bindings poll their source files for changes.'),
+    .description('How often the plugin wakes up to check whether a binding status refresh is due. Status refreshes only compare the two sides and never sync.'),
   autoSync: Schema.boolean().default(true)
-    .description('Sync bindings that opt into autoSync whenever a change is detected.'),
+    .description('Deprecated and ignored: background refresh is status-only. Syncing is always a manual action.'),
   keepBackups: Schema.natural().min(1).max(200).default(10)
     .description('How many pre-sync backups to keep per session or file. Each sync writes one undo record; without a ceiling a fast poll loop fills the disk.'),
   backupMaxAgeDays: Schema.natural().min(1).max(365).default(7)
@@ -739,8 +751,14 @@ export async function apply(ctx, config = {}) {
     const live = sessionStore.get(sessionId)
     if (live) {
       // A resident session already knows its log, so the next turn comes from it.
-      const { nextTurn } = await inspectDshLog({ persistence, sessions: sessionStore, sessionId })
-      const liveEvents = buildEvents(records, { startSeq, startTurn: nextTurn, createId: randomUUID })
+      // The CURRENT log length is authoritative for the seq too: `state.dshSeqs`
+      // only records the last import, while the user's own turns kept growing
+      // the log (and the export leg does not touch that counter). Reusing the
+      // stale value produced duplicate seqs and rejected the second follow-up
+      // import with "append seq mismatch".
+      const { eventCount: liveSeq, nextTurn } = await inspectDshLog({ persistence, sessions: sessionStore, sessionId })
+      const liveEvents = buildEvents(records, { startSeq: liveSeq, startTurn: nextTurn, createId: randomUUID })
+      if (!liveEvents.length) return liveSeq
       live.append(liveEvents.map(toLiveInput))
       await sessionStore.flush(live)
       // DSH's resident agent caches the last turn number at construction and
@@ -749,29 +767,23 @@ export async function apply(ctx, config = {}) {
       // would reuse the turn numbers we just wrote and the UI would swallow
       // the imported replies. Advance the cache to the log's last turn now.
       realignResidentAgentTurn(sessionId, live, lastTurnOf(liveEvents))
-      return startSeq + liveEvents.length
+      return liveSeq + liveEvents.length
     }
     // Derive the current length AND the next turn from the LOG, not from
     // stat().eventCount: the backend may report 0 for a session created in this
     // same run, and both a wrong seq ("append seq mismatch ... expected N") and a
     // reused turn ("turn/start does not open the expected turn") are rejected.
     const { eventCount: seq, nextTurn } = await inspectDshLog({ persistence, sessions: sessionStore, sessionId })
-    const events = buildEvents(records, { startSeq, startTurn: nextTurn, createId: randomUUID })
+    const events = buildEvents(records, { startSeq: seq, startTurn: nextTurn, createId: randomUUID })
     if (!events.length) return seq
-    const shift = seq - startSeq
-    const ready = events.map((event, index) => ({
-      ...event,
-      seq: startSeq + index + shift,
-      ...(event.sourceEventSeqs ? { sourceEventSeqs: event.sourceEventSeqs.map(value => value + shift) } : {}),
-    }))
     const handle = await persistence.open(sessionId, 'write')
     try {
-      await handle.append(ready)
+      await handle.append(events)
       await handle.flush()
     } finally {
       await handle.close()
     }
-    return seq + ready.length
+    return seq + events.length
   }
 
   const dshFacade = {
@@ -1310,11 +1322,17 @@ export async function apply(ctx, config = {}) {
       let outResult
       const sessionIdBefore = binding.dshSessionIds[0]
       const seqBefore = sessionIdBefore ? await dshFacade.getSeq(sessionIdBefore) : 0
-      if (direction === 'in' || direction === 'both') imported = await syncIn(binding, state, transport)
+      // OUT runs before IN on a two-sided sync. Exporting first advances the
+      // export cursor past every DSH message that was waiting; importing first
+      // would append the external tool's new messages to the DSH log and then
+      // move the export cursor past them, silently skipping DSH follow-ups that
+      // predated this sync. With OUT first each leg sees exactly its own new
+      // records and repeated continuation on both sides converges.
       if (direction === 'out' || direction === 'both') {
         outResult = await syncOut(binding, state, transport, machine ?? { kind: 'local' })
         written = outResult.written
       }
+      if (direction === 'in' || direction === 'both') imported = await syncIn(binding, state, transport)
 
       // VERIFY: read both sides back. A write that did not land as reported is
       // a failure - the user would otherwise see "synced" and no new messages.
@@ -1379,6 +1397,7 @@ export async function apply(ctx, config = {}) {
         try {
           const marked = await inspectDshLog({ persistence, sessions: sessionStore, sessionId: targetForMark })
           if (marked?.lastTime) state.dshTimeAtSync = marked.lastTime
+          if (Number.isFinite(marked?.eventCount)) state.dshEventCountAtSync = marked.eventCount
         } catch { /* the mark is an optimisation, not a requirement */ }
       }
       state.lastError = undefined
@@ -1456,13 +1475,16 @@ export async function apply(ctx, config = {}) {
       externalSize = undefined
     }
     let dshLastTime
+    let dshEventCount
     const sessionId = binding.dshSessionIds?.[0]
     if (sessionId) {
       try {
         const inspected = await inspectDshLog({ persistence, sessions: sessionStore, sessionId })
         dshLastTime = inspected?.lastTime
+        dshEventCount = inspected?.eventCount
       } catch {
         dshLastTime = undefined
+        dshEventCount = undefined
       }
     }
     return compareSides({
@@ -1472,6 +1494,8 @@ export async function apply(ctx, config = {}) {
       externalPrevSize: state.externalSize,
       dshLastTime,
       dshTimeAtSync: state.dshTimeAtSync,
+      dshEventCount,
+      dshEventCountAtSync: state.dshEventCountAtSync,
       lastSyncAt: state.lastSyncAt,
       direction: binding.direction,
     })
@@ -1524,6 +1548,48 @@ export async function apply(ctx, config = {}) {
       comparisonCache.delete(key)
       throw error
     }
+  }
+
+  /**
+   * Re-compare a set of bindings against their live sources and publish the
+   * answer for the panel's "newer side" column.
+   *
+   * Three callers share this one implementation on purpose:
+   *   - the periodic status timer (checked bindings, every bindingRefreshHours),
+   *   - the panel's own "Refresh bindings" button (explicit, every binding),
+   *   - the end of every sync (that binding once), so the column can never keep
+   *     showing the state from before the write that just finished.
+   *
+   * Read-only by construction: it only stats both sides and compares. It never
+   * writes, imports, exports or rolls anything back.
+   */
+  const refreshBindingsStatus = async bindings => {
+    const comparisons = {}
+    for (const binding of bindings) {
+      if (disposed) break
+      const operationId = `status-refresh:${binding.id}`
+      beginOperation(operationId, {
+        kind: 'status-refresh', bindingId: binding.id, bindingName: binding.name, phase: 'compare',
+      })
+      try {
+        const value = await comparisonFor(binding, true)
+        lastComparisons.set(binding.id, value)
+        comparisons[binding.id] = value
+      } catch (error) {
+        const value = { newer: 'unknown', direction: 'both', reason: 'the machine could not be reached' }
+        lastComparisons.set(binding.id, value)
+        comparisons[binding.id] = value
+        logger.warn?.(`[conversation-sync] status refresh ${binding.name}: ${error?.message ?? error}`)
+      } finally {
+        // A manual refresh or a post-sync refresh counts as "just checked", so
+        // the periodic timer does not immediately repeat the same round trip.
+        lastStatusRefresh.set(binding.id, Date.now())
+        endOperation(operationId)
+      }
+      // Yield so a large manual refresh cannot starve the UI / agent loop.
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    return comparisons
   }
 
   const syncAll = async (forced = false, direction) => {
@@ -1778,25 +1844,13 @@ export async function apply(ctx, config = {}) {
         const { bindingRefreshHours } = await readPreferences()
         const intervalMs = bindingRefreshHours > 0 ? bindingRefreshHours * 3600000 : Infinity
         if (!Number.isFinite(intervalMs)) return
-        for (const binding of allBindings()) {
-          if (stopped) return
-          if (binding.checked === false || !binding.enabled) continue
-          const now = Date.now()
+        const now = Date.now()
+        const due = allBindings().filter(binding => {
+          if (binding.checked === false || !binding.enabled) return false
           const last = lastStatusRefresh.get(binding.id)
-          if (last !== undefined && now - last < intervalMs) continue
-          lastStatusRefresh.set(binding.id, now)
-          beginOperation('status-refresh', { kind: 'status-refresh', bindingId: binding.id, bindingName: binding.name, phase: 'compare' })
-          try {
-            const value = await comparisonFor(binding, true)
-            lastComparisons.set(binding.id, value)
-          } catch (error) {
-            lastComparisons.set(binding.id, { newer: 'unknown', direction: 'both', reason: 'the machine could not be reached' })
-            logger.warn?.(`[conversation-sync] status refresh ${binding.name}: ${error?.message ?? error}`)
-          } finally {
-            endOperation('status-refresh')
-          }
-          await new Promise(resolve => setImmediate(resolve))
-        }
+          return last === undefined || now - last >= intervalMs
+        })
+        if (due.length) await refreshBindingsStatus(due)
       } catch (error) {
         logger.warn?.(`[conversation-sync] status refresh: ${error?.message ?? error}`)
       } finally {
@@ -1875,8 +1929,14 @@ export async function apply(ctx, config = {}) {
         // not freeze the window until the slowest jump host answers.
         const wantsFinishedScan = body.wait === true || (body.force === true && body.wait !== false)
         const cache = wantsFinishedScan ? await scanExternal(!!body.force) : externalCache
-        if (!wantsFinishedScan && body.force) kickScan(true)
-        if (wantsFinishedScan) await refreshDshListing()
+        if (!wantsFinishedScan && body.force) {
+          // The panel's own "Refresh sessions" button: start a real rescan of
+          // every enabled machine AND re-read the DSH session list, but return
+          // the cached snapshot immediately. Progress is reported through
+          // `status.operations` and the 5-second poll fills the trees in.
+          kickScan(true)
+          void refreshDshListing()
+        } else if (wantsFinishedScan) await refreshDshListing()
         else if (!dshListing && Date.now() - dshListAt > 30000) void refreshDshListing()
         const preferences = await readPreferences()
         // How old is what we just handed over? The panel needs this to say "last
@@ -1963,6 +2023,17 @@ export async function apply(ctx, config = {}) {
           states: [...statesTable.entries()].map(([, value]) => value),
           comparisons,
         })
+      }
+
+      case 'refreshBindings': {
+        // The panel's own "Refresh bindings" button. Explicit and unconditional:
+        // every binding (or the `ids` given) is re-compared now, bypassing the
+        // 2-second cache. Status only — it never syncs, imports or exports.
+        const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null
+        const targets = allBindings().filter(binding => !ids || ids.has(binding.id))
+        const comparisons = await refreshBindingsStatus(targets)
+        note('info', `refreshed status for ${targets.length} binding${targets.length === 1 ? '' : 's'}`)
+        return Response.json({ comparisons, refreshed: targets.length })
       }
 
       case 'preferences':
@@ -2114,7 +2185,15 @@ export async function apply(ctx, config = {}) {
           dirty.delete(binding.id)
           return Response.json({ result })
         }
-        return Response.json({ binding: getBinding(binding.id), result })
+        // Pairing performs a first sync; refresh that binding's status once
+        // afterwards so the "newer side" column reflects the post-sync world
+        // instead of the comparison taken before the write.
+        let comparisons = {}
+        const kept = getBinding(binding.id)
+        if (kept) {
+          try { comparisons = await refreshBindingsStatus([kept]) } catch { /* a failed compare must not fail the pairing */ }
+        }
+        return Response.json({ binding: getBinding(binding.id), result, comparisons })
       }
 
       case 'setBinding': {
@@ -2162,6 +2241,7 @@ export async function apply(ctx, config = {}) {
       }
 
       case 'sync': {
+        let results
         if (body.id) {
           const binding = getBinding(String(body.id))
           if (!binding) return Response.json({ error: 'binding not found' }, { status: 404 })
@@ -2169,17 +2249,29 @@ export async function apply(ctx, config = {}) {
           if (result?.error) note('error', `${binding.name}: ${result.error}`)
           else if (result?.skipped) note('info', `${binding.name}: nothing changed, skipped`)
           else note('ok', `${binding.name}: imported ${result?.imported ?? 0}, wrote ${result?.written ?? 0} (${result?.direction ?? 'in'})`)
-          return Response.json({ results: [result] })
+          results = [result]
+        } else {
+          results = await syncAll(true, body.direction)
+          // One line for the batch rather than one per binding: a batch is a
+          // single action from the user's point of view.
+          const failed = results.filter(entry => entry?.error).length
+          const imported = results.reduce((sum, entry) => sum + (entry?.imported ?? 0), 0)
+          const written = results.reduce((sum, entry) => sum + (entry?.written ?? 0), 0)
+          note(failed ? 'error' : 'ok',
+            `synced ${results.length} binding(s): imported ${imported}, wrote ${written}${failed ? `, ${failed} failed` : ''}`)
         }
-        const results = await syncAll(true, body.direction)
-        // One line for the batch rather than one per binding: a batch is a
-        // single action from the user's point of view.
-        const failed = results.filter(entry => entry?.error).length
-        const imported = results.reduce((sum, entry) => sum + (entry?.imported ?? 0), 0)
-        const written = results.reduce((sum, entry) => sum + (entry?.written ?? 0), 0)
-        note(failed ? 'error' : 'ok',
-          `synced ${results.length} binding(s): imported ${imported}, wrote ${written}${failed ? `, ${failed} failed` : ''}`)
-        return Response.json({ results })
+        // Every sync is followed by exactly one status refresh of the binding(s)
+        // it touched — succeeded, skipped or failed — so the "newer side" column
+        // shows what the two sides look like now, not before the attempt.
+        // Status-only: this never writes and never starts another sync.
+        let comparisons = {}
+        try {
+          const targets = results.map(entry => entry?.id).filter(Boolean).map(getBinding).filter(Boolean)
+          if (targets.length) comparisons = await refreshBindingsStatus(targets)
+        } catch (error) {
+          logger.warn?.(`[conversation-sync] post-sync status refresh: ${error?.message ?? error}`)
+        }
+        return Response.json({ results, comparisons })
       }
 
       default:

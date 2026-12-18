@@ -316,11 +316,40 @@ test('client: binding refresh is its own control, independent of the machine sca
     assert.ok(dict[locale]['panel.bindingRefreshHint'], `${locale} needs a binding refresh hint`)
   }
   assert.match(clientSource, /setPreference\(\{ bindingRefreshHours:/, 'the binding cadence must be persisted separately')
-  assert.match(clientSource, /prefs\.scanRefreshHours \?\? 24/, 'the machine scan keeps its own control')
+  assert.match(clientSource, /prefs\.scanRefreshHours \?\? 12/, 'the session scan keeps its own control and defaults to 12h')
+  assert.match(clientSource, /prefs\.bindingRefreshHours \?\? 1/, 'the binding refresh keeps its own control and defaults to 1h')
   // A new pairing takes the host defaults (1h status-refresh cadence, no auto
   // sync) instead of the old hard-coded 2s poll.
   assert.doesNotMatch(clientSource, /pollMs: 2000/)
   assert.doesNotMatch(clientSource, /autoSync: false/)
+})
+
+test('client: session refresh sits above the trees, binding refresh below the table, each with its own button', async () => {
+  const { dictionaries, source: clientSource } = await loadClient()
+  const dict = dictionaries['conversation-sync']
+  for (const locale of ['en', 'zh']) {
+    for (const key of [
+      'panel.sessionRefresh', 'panel.sessionRefreshHint', 'panel.refreshSessions',
+      'panel.bindingRefreshTitle', 'panel.bindingRefreshHint', 'panel.refreshBindings',
+    ]) {
+      assert.ok(dict[locale][key], `${locale} needs ${key}`)
+    }
+  }
+  // Two manual refresh handlers: sessions re-scan machines + list DSH; bindings
+  // call the host's status-only refresh RPC. Neither button calls the other.
+  assert.match(clientSource, /const refreshSessions = async \(\) => \{[\s\S]*?rpc\('machines', \{ refresh: true \}\)[\s\S]*?rpc\('sessions', \{ force: true, wait: false \}\)/)
+  assert.match(clientSource, /const refreshBindings = async \(\) => \{[\s\S]*?rpc\('refreshBindings'\)/)
+  // Layout order: session refresh bar is above the two trees; binding refresh
+  // strip is below the bindings table.
+  const sessionBar = clientSource.indexOf("className: 'cs-refreshBar'")
+  const trees = clientSource.indexOf("className: 'cs-trees'")
+  const bindingsTable = clientSource.indexOf('renderBindings(),')
+  const bindingFoot = clientSource.indexOf("className: 'cs-paneFoot'")
+  assert.ok(sessionBar > 0 && sessionBar < trees, 'the session refresh bar must sit above the trees')
+  assert.ok(bindingsTable > 0 && bindingFoot > bindingsTable, 'the binding refresh strip must sit below the bindings table')
+  // Each button has its own in-flight flag, so one refresh never disables the other.
+  assert.match(clientSource, /refreshingSessions/)
+  assert.match(clientSource, /refreshingBindings/)
 })
 
 test('client: activity log sits in its own block and collapses repeats', async () => {

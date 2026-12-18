@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Conversation sync",
-    "description": "Bidirectionally sync conversations across local and Remote-SSH machines discovered from ~/.ssh/config, including jump hosts. Import Claude Code, Codex CLI, generic JSONL and DeepSeek exports.",
+    "description": "Bidirectionally sync conversations between DeepSeek Harness and Claude Code, Codex CLI, Antigravity and other tools across local and Remote-SSH machines (jump hosts included). Sessions and binding status refresh independently, with separate buttons and cadences.",
     "detail": "docs/TECHNICAL.md"
   },
   "summary": "Conversation sync"

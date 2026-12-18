@@ -68,10 +68,26 @@ The arrows point at where the text goes, so a button never has to be decoded:
 | **← Import into DSH** | Append the machine session into the selected DSH session. The machine file is not touched. |
 | **Export to machine →** | Append the DSH session into the selected machine file. DSH is not touched. |
 | **Each side catches up** ⇄ | Both legs, always: each side receives what the other has and it does not. Running it twice adds nothing — this is the merge choice. |
-| **Newer copy wins** ⤵ | Compare first, then write only the newer copy over the older one; does nothing when the two are in step. |
+| **Two-way incremental (auto)** ⤵ | When either side changed since the last sync, run both legs as incremental appends; does nothing when the two are in step. |
 
 The group is framed and captioned because those four buttons act on the two
 selections above and on nothing else; they stay disabled until both exist.
+
+## Refresh controls: two buttons, two cadences
+
+- **Session refresh** sits above the two session trees. Its interval selector
+  defaults to **12 hours**; **Refresh sessions** rescans the enabled machines
+  and re-reads the DSH session list immediately. The age of the machine list is
+  shown next to it.
+- **Binding refresh** sits under the bindings table. Its interval selector
+  defaults to **1 hour**; **Refresh bindings** re-compares both sides of every
+  binding immediately and updates the newer-side column.
+
+The two controls are fully independent: each has its own timer, cache,
+in-flight state and button. Pressing one never triggers, disables or waits for
+the other. The binding refresh is **status only** — it never syncs. Every sync
+(including the first sync a pairing performs) refreshes that binding's status
+once when it finishes, so the newer-side column reflects the post-sync state.
 
 ## The bindings table
 
@@ -83,8 +99,8 @@ click cannot leave the table half-updated), a count of `checked/total`, and
   can be told apart and quoted when something goes wrong;
 - a **checkbox** — only checked bindings are synced, by a bulk run or by
   **Sync checked**;
-- a **direction** — `Each side catches up` (the default for a new binding), the
-  newer-wins comparison, or a pinned single leg;
+- a **direction** — `Two-way incremental (auto)` (the default for a new binding),
+  `Each side catches up`, or a pinned single leg;
 - the **newer side** at that moment, with the reason on hover;
 - **Sync now** (this row only) and **Remove**. Remove asks first, in the row it
   belongs to — the button turns into **Remove** / **Cancel** — so nothing is

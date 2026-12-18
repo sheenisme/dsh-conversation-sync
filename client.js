@@ -38,18 +38,36 @@ window.__ModuleLoader__.load({
     // Only semantic tokens: --dsw-static-* would not flip in dark mode, and a
     // literal colour would not follow the theme at all.
     const CSS = `
-.cs-root{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}
-/* The info bar sits above everything and never moves: it answers "which build
-   is this, and what just happened". Borrowed from Apple's status strips - a
-   quiet surface, a coloured dot, and the facts in one line. */
+.cs-root{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;min-width:0}
+/* Header: one soft accent wash, a real title mark, and the one-line promise.
+   Every colour is a DSH semantic token (or a color-mix of one), so light and
+   dark themes both work and a user theme override is honoured. */
+.cs-head{position:relative;display:flex;flex-direction:column;gap:4px;padding:14px 16px 14px 60px;
+  border-radius:var(--dsw-radius-lg);
+  border:.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,var(--dsw-alias-border-l2));
+  background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 11%,var(--dsw-alias-bg-layer-2)) 0%,var(--dsw-alias-bg-layer-2) 46%,color-mix(in srgb,var(--dsw-alias-state-success-primary) 6%,var(--dsw-alias-bg-layer-2)) 100%)}
+.cs-head::before{content:'⇄';position:absolute;left:16px;top:50%;transform:translateY(-50%);display:flex;
+  align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;font-size:17px;font-weight:700;
+  color:var(--dsw-alias-state-business-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 13%,transparent);
+  box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}
+.cs-title{display:flex;align-items:center;gap:8px;margin:0;font-size:17px;font-weight:600;line-height:24px;letter-spacing:.1px}
+.cs-sub{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);max-width:86ch}
+/* The info bar answers "which build is this, and what just happened": a quiet
+   surface, a coloured dot, and the facts in one line. */
 .cs-info{display:flex;flex-direction:column;gap:6px;padding:9px 12px;
   border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);
-  border:.5px solid var(--dsw-alias-border-l1);font-size:11px;line-height:16px;
-  color:var(--dsw-alias-label-tertiary)}
+  border:.5px solid var(--dsw-alias-border-l2);
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 55%,transparent);
+  font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 .cs-infoRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
-.cs-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--dsw-alias-state-success-primary)}
-.cs-dot.busy{background:var(--dsw-alias-state-business-primary);animation:cs-pulse 1.4s var(--ds-ease-in-out) infinite}
-.cs-dot.error{background:var(--dsw-alias-state-error-primary)}
+.cs-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--dsw-alias-state-success-primary);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent)}
+.cs-dot.busy{background:var(--dsw-alias-state-business-primary);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent);
+  animation:cs-pulse 1.4s var(--ds-ease-in-out) infinite}
+.cs-dot.error{background:var(--dsw-alias-state-error-primary);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-error-primary) 16%,transparent)}
 @keyframes cs-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .cs-infoText{font-weight:500;color:var(--dsw-alias-label-secondary)}
 .cs-infoSep{opacity:.35}
@@ -60,40 +78,62 @@ window.__ModuleLoader__.load({
 .cs-logText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cs-logLine.ok .cs-logText{color:var(--dsw-alias-label-secondary)}
 .cs-logLine.error .cs-logText{color:var(--dsw-alias-state-error-primary)}
-.cs-head{display:flex;flex-direction:column;gap:4px}
-.cs-title{display:flex;align-items:center;gap:8px;margin:0;font-size:16px;font-weight:600;line-height:24px}
-.cs-sub{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .cs-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* A framed group so it is clear the buttons inside act on the two selections
    above and on nothing else. */
 .cs-actionBar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;
   border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);
-  background:var(--dsw-alias-bg-layer-3)}
+  background:var(--dsw-alias-bg-layer-2)}
 .cs-actionScope{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 200px}
 .cs-actionTitle{font-size:12px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .cs-actionHint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
 .cs-spacer{flex:1 1 auto}
-.cs-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;
-  font:inherit;font-size:12px;line-height:18px;cursor:pointer;color:var(--dsw-alias-label-primary);
-  background:transparent;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm)}
-.cs-btn{transition:background var(--ds-transition-duration) var(--ds-ease-in-out),
+.cs-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 11px;
+  font:inherit;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap;cursor:pointer;
+  color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3);
+  border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);
+  transition:background var(--ds-transition-duration) var(--ds-ease-in-out),
   border-color var(--ds-transition-duration) var(--ds-ease-in-out),
-  color var(--ds-transition-duration) var(--ds-ease-in-out)}
-.cs-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+  color var(--ds-transition-duration) var(--ds-ease-in-out),
+  transform var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+.cs-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l4)}
+.cs-btn:active:not(:disabled){transform:translateY(.5px)}
 .cs-btn:focus-visible{outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 35%,transparent)}
-.cs-btn.primary:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-brand-primary) 30%,transparent)}
 .cs-btn:disabled{opacity:.4;cursor:not-allowed}
-.cs-btn.primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);border-color:transparent}
-.cs-btn.primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
-.cs-btn.quiet{border-color:transparent;color:var(--dsw-alias-label-secondary)}
-.cs-btn.quiet:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
-.cs-btn.danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent)}
+.cs-btn.primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);border-color:transparent;
+  box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 12%,transparent)}
+.cs-btn.primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover);border-color:transparent}
+.cs-btn.primary:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}
+.cs-btn.quiet{border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary)}
+.cs-btn.quiet:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.cs-btn.danger{color:var(--dsw-alias-state-error-primary);background:transparent;
+  border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent)}
+.cs-btn.danger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger)}
+/* Refresh strips: the session one sits above the trees, the binding one below
+   the bindings table. Different accent, different button, same layout. */
+.cs-refreshBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px 8px 12px;
+  border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 55%,transparent);
+  background:var(--dsw-alias-bg-layer-2)}
+.cs-paneFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;
+  border-top:.5px solid var(--dsw-alias-border-l2);
+  border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,transparent);
+  background:var(--dsw-alias-bg-module-platform)}
+.cs-refreshLead{display:flex;flex-direction:column;gap:0;min-width:0;flex:1 1 220px}
+.cs-refreshTitle{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-primary)}
+.cs-refreshHint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}
+.cs-refreshControls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cs-refreshAge{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.cs-spin{display:inline-block;animation:cs-spin .9s linear infinite}
+@keyframes cs-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.cs-spin,.cs-dot.busy{animation:none}}
 .cs-trees{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;align-items:start}
 .cs-pane{display:flex;flex-direction:column;min-width:0;border:.5px solid var(--dsw-alias-border-l2);
-  border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-3);overflow:hidden}
+  border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2);overflow:hidden;
+  box-shadow:var(--dsw-shadow-lv1)}
 .cs-paneHead{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;
   border-bottom:.5px solid var(--dsw-alias-border-l2);font-size:12px;font-weight:600;
-  color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+  color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-3)}
 .cs-paneBody{max-height:320px;overflow-y:auto;padding:4px}
 .cs-group{display:flex;flex-direction:column}
 .cs-groupRow{display:flex;align-items:center;gap:6px;height:28px;padding:0 6px;border-radius:var(--dsw-radius-xs);
@@ -102,7 +142,8 @@ window.__ModuleLoader__.load({
 .cs-groupRow.sel{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
 .cs-caret{width:12px;flex:0 0 12px;text-align:center;opacity:.6}
 .cs-groupName{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cs-item{display:flex;align-items:flex-start;gap:6px;padding:5px 6px 5px 20px;border-radius:var(--dsw-radius-xs);cursor:pointer}
+.cs-item{position:relative;display:flex;align-items:flex-start;gap:6px;padding:5px 6px 5px 20px;border-radius:var(--dsw-radius-xs);cursor:pointer;
+  transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
 .cs-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .cs-item.sel{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent);
   box-shadow:inset 0 0 0 .5px var(--dsw-alias-border-selected)}
@@ -119,7 +160,6 @@ window.__ModuleLoader__.load({
 .cs-item.linked{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 11%,transparent);
   box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary)}
 .cs-item.linked .cs-itemTitle{color:var(--dsw-alias-label-primary)}
-.cs-item{position:relative}
 .cs-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:16px;padding:0 4px;
   border-radius:999px;font-size:10px;line-height:16px;font-weight:600;
   color:var(--dsw-alias-state-success-primary);
@@ -153,7 +193,8 @@ window.__ModuleLoader__.load({
 .cs-hoverEmpty{font-size:11px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
 .cs-empty{padding:10px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .cs-note{padding:8px 10px;border-radius:var(--dsw-radius-sm);font-size:12px;line-height:18px;
-  background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}
+  background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);
+  border:.5px solid var(--dsw-alias-border-l1)}
 .cs-err{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:var(--dsw-radius-sm);
   font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary);
   background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);
@@ -167,11 +208,14 @@ window.__ModuleLoader__.load({
 .cs-input:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary)}
 .cs-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;cursor:pointer;
   color:var(--dsw-alias-label-secondary)}
-.cs-check input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:inherit}
+.cs-check:hover{color:var(--dsw-alias-label-primary)}
+.cs-check input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-state-business-primary);cursor:inherit}
 .cs-table{width:100%;border-collapse:collapse;font-size:12px;line-height:18px}
 .cs-table th{text-align:left;padding:6px 8px;font-weight:500;color:var(--dsw-alias-label-tertiary);
-  border-bottom:.5px solid var(--dsw-alias-border-l2);white-space:nowrap}
+  border-bottom:.5px solid var(--dsw-alias-border-l2);white-space:nowrap;
+  background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 55%,transparent)}
 .cs-table td{padding:8px;border-bottom:.5px solid var(--dsw-alias-border-l1);vertical-align:middle}
+.cs-table tbody tr:hover td{background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 55%,transparent)}
 .cs-table tr:last-child td{border-bottom:none}
 .cs-table tr.off td{opacity:.55}
 .cs-name{display:flex;flex-direction:column;gap:1px;min-width:0}
@@ -179,15 +223,25 @@ window.__ModuleLoader__.load({
 .cs-id{flex:0 0 auto;padding:0 5px;border-radius:var(--dsw-radius-xs);font-family:var(--ds-font-family-code,monospace);
   font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);
   background:var(--dsw-alias-bg-module-platform);border:.5px solid var(--dsw-alias-border-l2)}
-.cs-nameTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;color:var(--dsw-alias-label-primary)}
+.cs-nameTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;color:var(--dsw-alias-label-primary);font-weight:500}
 .cs-nameMeta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;font-size:11px;
   color:var(--dsw-alias-label-tertiary)}
 .cs-select{height:26px;padding:0 6px;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);
-  background:var(--dsw-alias-bg-layer-3);border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-xs)}
-.cs-newer{font-size:11px;line-height:16px}
-.cs-newer.external{color:var(--dsw-alias-state-warn-primary)}
-.cs-newer.dsh{color:var(--dsw-alias-state-business-primary)}
-.cs-newer.equal,.cs-newer.unknown{color:var(--dsw-alias-label-tertiary)}
+  background:var(--dsw-alias-bg-layer-3);border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-xs);cursor:pointer}
+.cs-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l4);background:var(--dsw-alias-interactive-bg-hover)}
+.cs-select:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 25%,transparent)}
+.cs-newer{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;font-size:11px;line-height:16px;
+  font-weight:500;white-space:nowrap;border:.5px solid transparent;background:var(--dsw-alias-bg-module-platform);
+  color:var(--dsw-alias-label-tertiary)}
+.cs-newer::before{content:'';width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.85}
+.cs-newer.external{color:var(--dsw-alias-state-warn-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent)}
+.cs-newer.dsh{color:var(--dsw-alias-state-business-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}
+.cs-newer.equal{color:var(--dsw-alias-state-success-primary);
+  background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent)}
+.cs-newer.unknown{color:var(--dsw-alias-label-tertiary)}
 .cs-confirm{display:inline-flex;align-items:center;gap:6px;padding:2px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-module-platform)}
 .cs-scroll{overflow-x:auto}
 `
@@ -281,6 +335,12 @@ window.__ModuleLoader__.load({
       const [keyValue, setKeyValue] = useState('')
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
+      // Two independent manual refreshes, mirroring the two independent
+      // cadences: sessions (machines + DSH listing) and binding status. Each
+      // has its own button and its own in-flight flag, so pressing one never
+      // disables or waits for the other.
+      const [refreshingSessions, setRefreshingSessions] = useState(false)
+      const [refreshingBindings, setRefreshingBindings] = useState(false)
       const [lastResult, setLastResult] = useState(undefined)
       // The host answers 503 "not ready" until its storage is open. That is a
       // loading state, not an empty one: showing "no sessions" for it is what
@@ -361,6 +421,46 @@ window.__ModuleLoader__.load({
           document.removeEventListener?.('visibilitychange', onVisible)
         }
       }, [load])
+
+      // Manual session refresh: the top control. Re-reads ~/.ssh/config, starts
+      // a real rescan of the enabled machines and re-lists DSH sessions. It
+      // deliberately does NOT force a binding comparison: that is the separate
+      // bottom button, with its own cadence and its own in-flight state.
+      const refreshSessions = async () => {
+        if (refreshingSessions) return
+        setRefreshingSessions(true)
+        try {
+          // Re-read ~/.ssh/config FIRST, so the rescan the sessions call kicks
+          // off sees any host that was just added or removed.
+          const machinesResult = await rpc('machines', { refresh: true })
+          setMachines(machinesResult.machines ?? [])
+          setMachineWarnings(machinesResult.warnings ?? [])
+          setKeys(machinesResult.keys ?? {})
+          const sessionsResult = await rpc('sessions', { force: true, wait: false })
+          setCache(sessionsResult)
+          setError('')
+        } catch (e) { setError(e.message) } finally { setRefreshingSessions(false) }
+      }
+
+      // Manual binding refresh: the bottom control. Re-compares both sides of
+      // every binding now (the host bypasses its 2-second comparison cache) and
+      // updates only the newer-side status. It never syncs and never rescans
+      // machines.
+      const refreshBindings = async () => {
+        if (refreshingBindings) return
+        setRefreshingBindings(true)
+        try {
+          const result = await rpc('refreshBindings')
+          const fresh = result.comparisons ?? {}
+          setComparisons(prev => ({ ...prev, ...fresh }))
+          setError('')
+          // Re-read the rows/states without triggering another comparison.
+          const listing = await rpc('bindings', { cachedOnly: true })
+          setBindings(listing.bindings ?? [])
+          setStates(listing.states ?? [])
+          setComparisons(prev => ({ ...prev, ...fresh, ...(listing.comparisons ?? {}) }))
+        } catch (e) { setError(e.message) } finally { setRefreshingBindings(false) }
+      }
 
       const stateFor = id => states.find(x => x.bindingId === id)
       // A session may be bound more than once on purpose: two sources bound to
@@ -629,6 +729,10 @@ window.__ModuleLoader__.load({
             },
           })
           setLastResult(result.result)
+          // The host refreshes the binding's status once right after the sync;
+          // apply that fresh comparison immediately instead of waiting for the
+          // next poll.
+          if (result.comparisons) setComparisons(prev => ({ ...prev, ...result.comparisons }))
           // Clear before setting: a failure that a later action fixes must not
           // leave the red banner pinned (it used to clear only on a clean poll).
           setError(result.result?.failure ? result.result.failure.reason : '')
@@ -642,6 +746,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await rpc('sync', id ? { id, direction } : {})
           if (result.results?.length === 1) setLastResult(result.results[0])
+          if (result.comparisons) setComparisons(prev => ({ ...prev, ...result.comparisons }))
           await refreshDshSessions()
           await load()
         } catch (e) { setError(e.message) } finally { setBusy(false) }
@@ -698,6 +803,7 @@ window.__ModuleLoader__.load({
           const result = await rpc('sync')
           const results = result.results ?? []
           setLastResult(results.length === 1 ? results[0] : { batch: results.length })
+          if (result.comparisons) setComparisons(prev => ({ ...prev, ...result.comparisons }))
           await refreshDshSessions()
           await load()
         } catch (e) { setError(e.message) } finally { setBusy(false) }
@@ -1013,7 +1119,7 @@ window.__ModuleLoader__.load({
                     state?.lastVisibility && state.lastVisibility.visible === false
                       ? jsx('span', {
                         className: 'cs-nameMeta',
-                        style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' },
+                        style: { color: 'var(--dsw-alias-state-warn-primary)' },
                         title: state.lastVisibility.reason,
                         children: `${state.lastVisibility.confirmed === false ? t('panel.unconfirmed') : t('panel.notVisible')} ${state.lastVisibility.reason}`,
                       })
@@ -1201,57 +1307,6 @@ window.__ModuleLoader__.load({
             }),
             t('panel.showCompacted'),
           ] }),
-          jsx('span', { className: 'cs-spacer' }),
-          // How often the machines are re-read in the background. The scan is
-          // the plugin's job, not the page's, so this is the only knob the user
-          // needs: it decides the refresh cadence whether or not this panel is
-          // open. Rendered as a select because the useful choices are a handful
-          // of round numbers, not a free-text interval.
-          jsxs('label', { className: 'cs-check', title: t('panel.bindingRefreshHint'), children: [
-            jsx('span', { children: t('panel.bindingRefresh') }),
-            jsx('select', {
-              className: 'cs-select',
-              value: String(prefs.bindingRefreshHours ?? 1),
-              disabled: busy,
-              onChange: e => void setPreference({ bindingRefreshHours: Number(e.target.value) }),
-              children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
-                value: String(hours),
-                children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
-              }, `bindingRefresh${hours}`)),
-            }),
-          ] }),
-          jsxs('label', { className: 'cs-check', title: t('panel.autoRefreshHint'), children: [
-            jsx('span', { children: t('panel.autoRefresh') }),
-            jsx('select', {
-              className: 'cs-select',
-              value: String(prefs.scanRefreshHours ?? 24),
-              disabled: busy,
-              onChange: e => void setPreference({ scanRefreshHours: Number(e.target.value) }),
-              children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
-                value: String(hours),
-                children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
-              }, `refresh${hours}`)),
-            }),
-          ] }),
-          // Where the visible list came from. Without this line a restored
-          // cache and a fresh scan look identical, and the user cannot tell
-          // whether what they are looking at is a minute or a day old.
-          (cache.at ?? 0) > 0
-            ? jsx('span', {
-              className: 'cs-itemMeta',
-              title: cache.stale ? t('panel.cacheStale') : t('panel.cacheRestored'),
-              children: format(t('panel.cacheAge'), {
-                when: new Date(cache.at).toLocaleTimeString(),
-              }) + (cache.stale ? ` · ${t('panel.cacheStale')}` : ''),
-            })
-            : null,
-          jsx('button', {
-            className: 'cs-btn',
-            onClick: () => void load(true),
-            disabled: busy,
-            title: t('panel.refreshHint'),
-            children: busy ? t('panel.working') : `↻ ${t('panel.refresh')}`,
-          }),
         ] }),
 
         error ? jsx('div', { className: 'cs-err', role: 'alert', children: error }) : null,
@@ -1261,6 +1316,55 @@ window.__ModuleLoader__.load({
           ...(lastResult.failure.cleanup ?? []).map((c, i) => jsx('div', { children: `• ${c}` }, `c${i}`)),
         ] }) : null,
         machineWarnings.length ? jsx('div', { className: 'cs-warn', children: machineWarnings.join(' · ') }) : null,
+
+        // ── Session refresh (top) ───────────────────────────────────────────
+        // Placed above the two trees it refreshes, with its own interval and
+        // its own manual button. Deliberately independent of the binding
+        // refresh below the table: different cache, different timer, different
+        // button, so one never waits for the other.
+        jsxs('div', { className: 'cs-refreshBar', children: [
+          jsxs('div', { className: 'cs-refreshLead', children: [
+            jsx('span', { className: 'cs-refreshTitle', children: `↻ ${t('panel.sessionRefresh')}` }),
+            jsx('span', { className: 'cs-refreshHint', children: t('panel.sessionRefreshHint') }),
+          ] }),
+          jsxs('div', { className: 'cs-refreshControls', children: [
+            jsxs('label', { className: 'cs-check', title: t('panel.sessionRefreshHint'), children: [
+              jsx('span', { children: t('panel.sessionRefreshEvery') }),
+              jsx('select', {
+                className: 'cs-select',
+                value: String(prefs.scanRefreshHours ?? 12),
+                disabled: refreshingSessions,
+                onChange: e => void setPreference({ scanRefreshHours: Number(e.target.value) }),
+                children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
+                  value: String(hours),
+                  children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
+                }, `refresh${hours}`)),
+              }),
+            ] }),
+            jsx('button', {
+              className: 'cs-btn',
+              onClick: () => void refreshSessions(),
+              disabled: refreshingSessions,
+              title: t('panel.refreshSessionsHint'),
+              children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 }, children: [
+                jsx('span', { className: refreshingSessions ? 'cs-spin' : undefined, children: '↻' }),
+                refreshingSessions ? t('panel.refreshingSessions') : t('panel.refreshSessions'),
+              ] }),
+            }),
+            // Where the visible list came from. Without this line a restored
+            // cache and a fresh scan look identical, and the user cannot tell
+            // whether what they are looking at is a minute or a day old.
+            (cache.at ?? 0) > 0
+              ? jsx('span', {
+                className: 'cs-refreshAge',
+                title: cache.stale ? t('panel.cacheStale') : t('panel.cacheRestored'),
+                children: format(t('panel.cacheAge'), {
+                  when: new Date(cache.at).toLocaleTimeString(),
+                }) + (cache.stale ? ` · ${t('panel.cacheStale')}` : ''),
+              })
+              : null,
+          ] }),
+        ] }),
 
         jsxs('div', { className: 'cs-trees', children: [
           jsxs('div', { className: 'cs-pane', children: [
@@ -1348,6 +1452,41 @@ window.__ModuleLoader__.load({
             }),
           ] }),
           renderBindings(),
+          // ── Binding refresh (bottom) ─────────────────────────────────────
+          // Sits directly under the bindings table it refreshes. Status only:
+          // it re-compares both sides and updates the "newer side" column; it
+          // never syncs and never rescans machines.
+          jsxs('div', { className: 'cs-paneFoot', children: [
+            jsxs('div', { className: 'cs-refreshLead', children: [
+              jsx('span', { className: 'cs-refreshTitle', children: `↻ ${t('panel.bindingRefreshTitle')}` }),
+              jsx('span', { className: 'cs-refreshHint', children: t('panel.bindingRefreshHint') }),
+            ] }),
+            jsxs('div', { className: 'cs-refreshControls', children: [
+              jsxs('label', { className: 'cs-check', title: t('panel.bindingRefreshHint'), children: [
+                jsx('span', { children: t('panel.bindingRefresh') }),
+                jsx('select', {
+                  className: 'cs-select',
+                  value: String(prefs.bindingRefreshHours ?? 1),
+                  disabled: refreshingBindings,
+                  onChange: e => void setPreference({ bindingRefreshHours: Number(e.target.value) }),
+                  children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
+                    value: String(hours),
+                    children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
+                  }, `bindingRefresh${hours}`)),
+                }),
+              ] }),
+              jsx('button', {
+                className: 'cs-btn',
+                onClick: () => void refreshBindings(),
+                disabled: refreshingBindings || !bindings.length,
+                title: t('panel.refreshBindingsHint'),
+                children: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 }, children: [
+                  jsx('span', { className: refreshingBindings ? 'cs-spin' : undefined, children: '↻' }),
+                  refreshingBindings ? t('panel.refreshingBindings') : t('panel.refreshBindings'),
+                ] }),
+              }),
+            ] }),
+          ] }),
         ] }),
 
         jsx('div', { className: 'cs-warn', children: t('panel.warnings.writeBack') }),
@@ -1388,21 +1527,24 @@ window.__ModuleLoader__.load({
       'panel.progress.sync.preflight': 'Syncing “{name}”: checking preconditions…',
       'panel.progress.sync.write': 'Syncing “{name}”: importing / exporting changes…',
       'panel.progress.sync.verify': 'Syncing “{name}”: verifying the written result…',
-      'panel.newerPending': 'Status has not been compared yet; press Refresh to check both sides.',
+      'panel.newerPending': 'Status has not been compared yet; press “Refresh bindings” to check both sides.',
       'panel.versionHint': 'Version of the running plugin host. If this is older than the installed package, restart the app.',
       'panel.uptimeHint': 'When this plugin host started',
       'panel.uptime': 'since {when}',
-      'panel.refreshHint': 'Re-read machines, sessions and bindings',
-      'panel.segCatchUp': 'Each side catches up',
-      'panel.segNewer': 'Newer copy wins',
-      'panel.pairNow': 'Bind',
-      'panel.refresh': 'Refresh',
-      'panel.autoRefresh': 'Re-scan every',
-      'panel.autoRefreshHint': 'How often machines and their sessions are re-read in the background. The scan starts automatically after installation and repeats on this interval whether or not this page is open; the result is cached to disk.',
+      'panel.sessionRefresh': 'Session refresh',
+      'panel.sessionRefreshHint': 'How often machines and their session lists are re-scanned in the background. Sessions refresh every 12 hours by default; 0 turns automatic refreshes off.',
+      'panel.sessionRefreshEvery': 'Refresh every',
+      'panel.refreshSessions': 'Refresh sessions',
+      'panel.refreshingSessions': 'Refreshing sessions…',
+      'panel.refreshSessionsHint': 'Rescan machines and re-read the DSH session list now',
+      'panel.bindingRefreshTitle': 'Binding refresh',
+      'panel.refreshBindings': 'Refresh bindings',
+      'panel.refreshingBindings': 'Refreshing bindings…',
+      'panel.refreshBindingsHint': 'Compare both sides of every binding now and update which side is newer. Status only — never syncs.',
       'panel.autoRefreshOff': 'never',
       'panel.autoRefreshHours': '{hours}h',
-      'panel.bindingRefresh': 'Refresh bindings every',
-      'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. This only refreshes status and never syncs; syncing happens only when you press Sync now. 0 turns the periodic status refresh off.',
+      'panel.bindingRefresh': 'Refresh every',
+      'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. Status only: it never syncs — syncing happens only when you press Sync now. 0 turns the periodic refresh off.',
       'panel.cacheAge': 'machine list scanned {when}',
       'panel.cacheStale': 'machine list may be out of date — scanning again',
       'panel.cacheRestored': 'machine list restored from disk',
@@ -1414,13 +1556,13 @@ window.__ModuleLoader__.load({
       'panel.import': '← Import into DSH',
       'panel.export': 'Export to machine →',
       'panel.bidirectional': 'Each side catches up ⇄',
-      'panel.autoPair': 'Newer copy wins ⤵',
+      'panel.autoPair': 'Two-way incremental ⇄',
       'panel.arrowsHint': 'The arrow points at where the text goes: ← into the selected DSH session, → out to the selected machine file.',
       'panel.pairScope': 'Create a binding from the two selections',
       'panel.importHint': 'Append the machine session into the selected DSH session. Nothing is written to the machine.',
       'panel.exportHint': 'Append the DSH session into the selected machine file. Nothing is written to DSH.',
-      'panel.bothHint': 'Write both ways, unless one side is clearly newer — then only that side is written.',
-      'panel.autoPairHint': 'Compare the two sides and write only the newer one into the older. Does nothing when they are in step.',
+      'panel.bothHint': 'Write both ways every time: each side receives what the other has and it does not. Safe to repeat.',
+      'panel.autoPairHint': 'Compare both sides, then incrementally append whatever each side is missing. Does nothing when they are already in step.',
       'panel.multiBound': 'Bound to more than one session — this merges conversations',
       'panel.selectAll': 'All',
       'panel.selectAllHint': 'Check or uncheck every binding. Only checked bindings sync.',
@@ -1434,7 +1576,7 @@ window.__ModuleLoader__.load({
       'panel.colDirection': 'Direction',
       'panel.colNewer': 'Newer side',
       'panel.colActions': 'Actions',
-      'panel.dirAuto': 'Newer copy wins',
+      'panel.dirAuto': 'Two-way incremental (auto)',
       'panel.dirIn': 'Import into DSH only',
       'panel.dirOut': 'Export to machine only',
       'panel.dirBoth': 'Each side catches up',
@@ -1456,7 +1598,7 @@ window.__ModuleLoader__.load({
       'panel.newExternalHint': 'Pick the machine and the tool by picking this row inside its group',
       'panel.newExternalNeedsExport': 'A new session starts empty, so it can only receive an export.',
       'panel.noDsh': 'No DSH sessions found.',
-      'panel.noExternal': 'No sessions found on these machines. Set the SSH key and refresh.',
+      'panel.noExternal': 'No sessions found on these machines. Set the SSH key, then press “Refresh sessions”.',
       'panel.noBindings': 'No bindings yet. Select a session on each side, then choose a direction.',
       'panel.lastSync': 'Last sync:',
       'panel.failure': 'Sync failed:',
@@ -1518,21 +1660,24 @@ window.__ModuleLoader__.load({
       'panel.progress.sync.preflight': '正在同步「{name}」：检查前置条件……',
       'panel.progress.sync.write': '正在同步「{name}」：导入 / 导出变更……',
       'panel.progress.sync.verify': '正在同步「{name}」：校验写入结果……',
-      'panel.newerPending': '尚未比较两端状态，点击“刷新”即可检查。',
+      'panel.newerPending': '尚未比较两端状态，点击“刷新绑定”即可检查。',
       'panel.versionHint': '正在运行的插件宿主版本。如果比已安装的版本旧，请重启应用。',
       'panel.uptimeHint': '这个插件宿主的启动时间',
       'panel.uptime': '自 {when}',
-      'panel.refreshHint': '重新读取机器、会话与绑定',
-      'panel.segCatchUp': '两边互相补齐',
-      'panel.segNewer': '较新的覆盖较旧的',
-      'panel.pairNow': '绑定',
-      'panel.refresh': '刷新',
-      'panel.autoRefresh': '自动重扫间隔',
-      'panel.autoRefreshHint': '后台重新扫描机器及其会话的间隔。安装后就会自动在后台扫描，并按这个间隔重复，与是否打开本页面无关；结果会写入磁盘缓存。',
+      'panel.sessionRefresh': '会话刷新',
+      'panel.sessionRefreshHint': '后台重新扫描机器及会话列表的间隔。会话默认每 12 小时刷新一次；0 表示不自动刷新。',
+      'panel.sessionRefreshEvery': '刷新间隔',
+      'panel.refreshSessions': '刷新会话',
+      'panel.refreshingSessions': '正在刷新会话……',
+      'panel.refreshSessionsHint': '立刻重新扫描机器并重新读取 DSH 会话列表',
+      'panel.bindingRefreshTitle': '绑定刷新',
+      'panel.refreshBindings': '刷新绑定',
+      'panel.refreshingBindings': '正在刷新绑定……',
+      'panel.refreshBindingsHint': '立刻比较所有绑定的两端并更新“哪边更新”。只刷新状态，不会同步。',
       'panel.autoRefreshOff': '不自动',
       'panel.autoRefreshHours': '{hours} 小时',
-      'panel.bindingRefresh': '绑定刷新间隔',
-      'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。0 表示关闭定时状态刷新。',
+      'panel.bindingRefresh': '刷新间隔',
+      'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。0 表示关闭定时刷新。',
       'panel.cacheAge': '机器列表扫描于 {when}',
       'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
       'panel.cacheRestored': '机器列表来自磁盘缓存',
@@ -1544,13 +1689,13 @@ window.__ModuleLoader__.load({
       'panel.import': '← 导入到 DSH',
       'panel.export': '导出到机器 →',
       'panel.bidirectional': '两边互相补齐 ⇄',
-      'panel.autoPair': '较新的覆盖较旧的 ⤵',
+      'panel.autoPair': '双向增量 ⇄',
       'panel.arrowsHint': '箭头指向文字的去处：← 写入选中的 DSH 会话，→ 写入选中的机器文件。',
       'panel.pairScope': '用左右两个选择建立绑定',
       'panel.importHint': '把机器上的会话追加进选中的 DSH 会话。不会改动机器上的文件。',
       'panel.exportHint': '把 DSH 会话追加进选中的机器文件。不会改动 DSH。',
-      'panel.bothHint': '两个方向都写；但如果一侧明显更新，则只写那一侧。',
-      'panel.autoPairHint': '先比对两侧，只把较新的一侧写进较旧的一侧。两侧一致时什么都不做。',
+      'panel.bothHint': '两个方向都写：各自补齐对方有、自己没有的内容。重复执行不会重复追加。',
+      'panel.autoPairHint': '先比对两侧，再把各自缺少的内容增量追加过去。两侧一致时什么都不做。',
       'panel.multiBound': '绑定了多个会话——相当于合并对话',
       'panel.selectAll': '全选',
       'panel.selectAllHint': '一次勾选或取消所有绑定。只有勾选的绑定才会同步。',
@@ -1564,7 +1709,7 @@ window.__ModuleLoader__.load({
       'panel.colDirection': '方向',
       'panel.colNewer': '较新一侧',
       'panel.colActions': '操作',
-      'panel.dirAuto': '较新的覆盖较旧的',
+      'panel.dirAuto': '双向增量（自动）',
       'panel.dirIn': '只导入到 DSH',
       'panel.dirOut': '只导出到机器',
       'panel.dirBoth': '两边互相补齐',
@@ -1586,7 +1731,7 @@ window.__ModuleLoader__.load({
       'panel.newExternalHint': '在哪个工具下点它，就决定了机器和工具',
       'panel.newExternalNeedsExport': '新建的会话是空的，只能接收导出。',
       'panel.noDsh': '未找到 DSH 会话。',
-      'panel.noExternal': '这些机器上未找到会话。请配置 SSH 私钥后刷新。',
+      'panel.noExternal': '这些机器上未找到会话。请配置 SSH 私钥后点击“刷新会话”。',
       'panel.noBindings': '还没有绑定。在左右两侧各选一个会话，再选择方向。',
       'panel.lastSync': '上次同步：',
       'panel.failure': '同步失败：',

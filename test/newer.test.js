@@ -116,6 +116,44 @@ test('compareSides(): an import stamped with an old conversation time still coun
   assert.equal(result.newer, 'equal', 'the sync itself must count as DSH having been written')
 })
 
+test('compareSides(): DSH growth is detected by event count even when the follow-up timestamp is older than the seed metadata', () => {
+  // A real continuation round trip exposed this: DSH seeds a session with
+  // metadata events stamped at wall-clock time, while an imported follow-up
+  // carries the transcript's own (older) timestamp. The newest event time does
+  // not move, yet the log grew — the event count is the exact witness.
+  const result = compareSides({
+    externalMtimeMs: NOW - 1000,
+    externalPrevMtimeMs: NOW - 1000,
+    externalPrevSize: 100,
+    externalSize: 100,
+    dshLastTime: NOW - 365 * 24 * 3600_000,
+    dshTimeAtSync: NOW,
+    dshEventCount: 30,
+    dshEventCountAtSync: 23,
+    lastSyncAt: NOW,
+    direction: 'auto',
+  })
+  assert.equal(result.newer, 'dsh')
+  assert.equal(result.direction, 'out')
+  assert.match(result.reason, /DSH changed/)
+})
+
+test('compareSides(): equal event counts and unchanged file stay in step', () => {
+  const result = compareSides({
+    externalMtimeMs: NOW - 1000,
+    externalPrevMtimeMs: NOW - 1000,
+    externalPrevSize: 100,
+    externalSize: 100,
+    dshLastTime: NOW - 365 * 24 * 3600_000,
+    dshTimeAtSync: NOW,
+    dshEventCount: 23,
+    dshEventCountAtSync: 23,
+    lastSyncAt: NOW,
+    direction: 'auto',
+  })
+  assert.equal(result.newer, 'equal')
+})
+
 test('compareSides(): an empty DSH session means import', () => {
   const result = compareSides({ externalMtimeMs: NOW, dshLastTime: undefined, direction: 'both' })
   assert.equal(result.newer, 'external')
@@ -163,14 +201,19 @@ test('compareSides(): a never-synced binding with an empty session imports', () 
   assert.equal(result.direction, 'in')
 })
 
-test('resolveDirection(): auto takes the comparison', () => {
-  const comparison = { newer: 'external', direction: 'in' }
-  assert.equal(resolveDirection('auto', comparison), 'in')
-  assert.equal(resolveDirection('auto', { newer: 'dsh', direction: 'out' }), 'out')
+test('resolveDirection(): auto is a two-way incremental sync, never a single winner', () => {
+  // Follow-ups can happen on both sides between two syncs. Taking only the
+  // "newer" leg left the other side's new messages behind; auto now runs both
+  // legs whenever either side moved, and each leg only appends what the other
+  // side lacks.
+  assert.equal(resolveDirection('auto', { newer: 'external', direction: 'in' }), 'both')
+  assert.equal(resolveDirection('auto', { newer: 'dsh', direction: 'out' }), 'both')
   // Nothing moved, so auto does nothing: rewriting a file that is already
   // correct is wasted work and makes "did it change?" unanswerable.
   assert.equal(resolveDirection('auto', { newer: 'equal', direction: 'both' }), 'none')
   assert.equal(resolveDirection('auto', { newer: 'unknown', direction: 'both' }), 'none')
+  // A missing or empty source can only be exported to.
+  assert.equal(resolveDirection('auto', { newer: 'dsh', direction: 'out', sourceUsable: false }), 'out')
 })
 
 test('resolveDirection(): both means both legs, always, and ignores the comparison', () => {

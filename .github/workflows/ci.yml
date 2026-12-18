@@ -46,9 +46,11 @@ jobs:
           done
 
   # Ask the registry which releases are actually the most recent, instead of
-  # hardcoding a list that silently rots into "the five versions from whenever
-  # someone last edited this file". Also resolves the Node version each release
-  # needs (they are not all the same) and records any release skipped as broken.
+  # hardcoding a list that silently rots. The matrix is the three newest stable
+  # releases (final or rc) plus the three newest dev releases (alpha/beta), so
+  # both the release line and the development line are covered. Also resolves
+  # the Node version each release needs (they are not all the same) and records
+  # any release skipped as broken.
   matrix:
     name: Resolve version matrix
     runs-on: ubuntu-latest
@@ -60,24 +62,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.x'
-      - name: Resolve the five most recent DSH releases
+      - name: Resolve the 3 newest stable + 3 newest dev DSH releases
         id: matrix
         run: |
           set -euo pipefail
-          node scripts/ci/recent-versions.mjs --count 5 > /tmp/recent.json
+          node scripts/ci/recent-versions.mjs --stable 3 --dev 3 > /tmp/recent.json
           cat /tmp/recent.json
           # Feed ONLY the include list to the matrix. The report also carries a
           # `skipped` list, and any extra top-level key in a matrix object is
-          # treated as a dimension - which silently collapsed five combinations
+          # treated as a dimension - which silently collapsed the combinations
           # into one job the first time this ran.
           node -e '
             const report = require("/tmp/recent.json");
             const fs = require("fs");
             const out = process.env.GITHUB_OUTPUT;
             const compatibility = { include: report["include"] };
-            // The functional scenarios are the slow end-to-end job: run them on
-            // the two newest releases only, which is what "the last two" means.
-            const functional = { include: report["include"].slice(-2) };
+            // Both the boot check and the full functional scenarios cover all
+            // six releases: 3 stable + 3 dev.
+            const functional = { include: report["include"] };
             fs.writeFileSync(out, "compatibility=" + JSON.stringify(compatibility) + "\n", { flag: "a" });
             fs.writeFileSync(out, "functional=" + JSON.stringify(functional) + "\n", { flag: "a" });
             if (report.skipped?.length) {
@@ -85,6 +87,10 @@ jobs:
               fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### Skipped releases\n\n" + report.skipped.map(s => `- **${s.dsh}** - ${s.reason}`).join("\n") + "\n");
               console.log(lines);
             }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              "### DSH matrix\n\n| channel | versions |\n| --- | --- |\n"
+              + `| stable | ${report.stable.join(", ")} |\n`
+              + `| dev | ${report.dev.join(", ")} |\n`);
             console.log("compatibility:", JSON.stringify(compatibility));
             console.log("functional:", JSON.stringify(functional));
           '
@@ -92,9 +98,10 @@ jobs:
   # Compatibility: the same plugin installed into several real DSH releases and
   # booted for real. A version passes only when the harness activates the
   # plugin (no "did not activate" warning) AND a conversation imports into a
-  # DSH session. This job answers "does it still work on the last five versions?".
+  # DSH session. This job answers "does it still work on the 3 newest stable
+  # and 3 newest dev versions?".
   compatibility:
-    name: DSH ${{ matrix.dsh }}
+    name: DSH ${{ matrix.dsh }} (${{ matrix.channel }})
     runs-on: ubuntu-latest
     needs: [unit, matrix]
     strategy:
@@ -136,10 +143,10 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # Functional scenarios on the two newest releases: the whole user journey,
-  # driven through the real RPC surface the panel uses.
+  # Functional scenarios on all six releases (3 stable + 3 dev): the whole user
+  # journey, driven through the real RPC surface the panel uses.
   functional:
-    name: Scenarios ${{ matrix.dsh }}
+    name: Scenarios ${{ matrix.dsh }} (${{ matrix.channel }})
     runs-on: ubuntu-latest
     needs: [unit, matrix]
     strategy:
@@ -256,13 +263,18 @@ jobs:
           node scripts/ci/scenario.mjs --scenario placements \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-placements" --port 5411 --fixtures "$PWD/test/fixtures"
-      # The binding contract: automatic on an hourly cadence by default, gated
-      # by its checkbox, and the direction follows whichever side changed.
-      - name: Scenario "bindings" (hourly auto default, checkbox gate, newer side wins)
+      # The binding contract: manual sync, hourly status-only refresh, gated by
+      # its checkbox, and auto is a two-way incremental sync.
+      - name: Scenario "bindings" (manual sync, hourly status refresh, checkbox gate, two-way auto)
         run: |
           node scripts/ci/scenario.mjs --scenario bindings \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-bindings" --port 5412 --fixtures "$PWD/test/fixtures"
+      - name: Scenario "continuation" (repeated follow-ups on Codex, Claude Code and Antigravity)
+        run: |
+          node scripts/ci/scenario.mjs --scenario continuation \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-continuation" --port 5417 --fixtures "$PWD/test/fixtures"
       - name: Upload harness logs on failure
         if: failure()
         uses: actions/upload-artifact@v4

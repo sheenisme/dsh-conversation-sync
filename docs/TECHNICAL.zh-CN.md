@@ -113,9 +113,14 @@ Codex 的 rollout 还会把每个用户回合写成 `event_msg` 行（它的列�
 
 **`both`** 在一个绑定中同时运行两个方向。`dshSyncId` 标记加上 DSH 序列水位线可防止无限回传。
 
-**自动同步。** 一个全局 2 秒轮询 tick 会运行每个已启用且 `pollMs` 间隔已到的绑定；
-`session/event` 会把受影响的绑定标为脏，以便立即处理。另一个 30 秒 tick 负责刷新机器发现。
-插件停用时会释放轮询与发现的定时器，以及所有 SFTP 连接。
+**刷新节奏。** 两条独立的时间表，在面板上也有各自独立的控件。**会话刷新**
+（`scanRefreshHours`，默认 12 小时）由 30 秒 tick 检查是否到期，到期就重扫已启用的机器并
+重新读取 DSH 会话列表；**刷新会话** 按钮调用 `sessions {force:true, wait:false}`，启动重扫
+但不阻塞窗口。**绑定刷新**（`bindingRefreshHours`，默认 1 小时）由 `pollIntervalMs` tick
+检查是否到期，到期就重新比较每个已勾选且启用的绑定两端；**刷新绑定** 按钮调用
+`refreshBindings`，立刻对所有绑定做同一件事。两者都只更新状态、绝不写入；同步始终是显式
+的 `sync` RPC。每次同步完成后，还会通过同一个 `refreshBindingsStatus()` 对刚同步的绑定
+再刷新一次，因此“较新一侧”反映的是同步之后的状态。插件停用时会释放所有定时器与 SSH 连接。
 
 ## 自动回滚 / 失败诊断
 
@@ -240,7 +245,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 277 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 388 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -268,20 +273,22 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | `install-dsh.mjs` | 安装一个 DSH 版本，使其能在纯 Node 下真正运行——它从 registry 读取 `@deepseek-ai/dsh-app-boot` 的 peer 范围，因为 npm 不会安装传递依赖的 peer |
 | `harness.mjs` | 共享的 profile 引导、健康行等待、激活检查与 auth-cookie 握手 |
 | `boot-check.mjs` | 「这个 DSH 版本是否支持插件」：安装、启动、导入、回读 |
-| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`scan`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`——在真实 RPC 接口上走完用户旅程 |
+| `recent-versions.mjs` | 从 npm 解析 CI 矩阵：最新 3 个稳定通道（正式版/rc）与 3 个开发通道（alpha/beta）DSH 版本，跳过已知损坏版本，并读取每个版本要求的 Node 版本 |
+| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`scan`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`、`continuation`——在真实 RPC 接口上走完用户旅程 |
 
 `.github/workflows/ci.yml` 运行三个 job：
 
 | 任务 | 证明了什么 |
 | --- | --- |
 | `unit` | 纯模块行为正常，覆盖最旧的支持版本 Node (24.9.0) 和最新的 24.x |
-| `compatibility` | 插件在**最近五个 DSH 版本**上都能激活并导入对话 |
-| `functional` | 在两个最新版本上走用户旅程：导入、导出、全部五种工具格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序，以及通过 SSH 传输层完成一次完整的发现与导入 |
+| `compatibility` | 插件在**最新 3 个稳定版 + 3 个开发版 DSH 版本**上都能激活并导入对话 |
+| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，以及 Codex CLI / Claude Code / Antigravity 的多轮双向续聊 |
 
 只有 `boot-check` 退出 0，一个版本才算受支持，这要求既没有 bundle 激活失败，也确实有
 对话落进了 DSH 会话。版本列表在运行时由 `scripts/ci/recent-versions.mjs` 解析，而不是
-写死在 workflow 里，因此矩阵不会悄悄腐烂；上游真正损坏的版本会连同原因列在该脚本的
-`BROKEN` map 中，并表现为 CI 警告而不是红灯 job。
+写死在 workflow 里，因此矩阵不会悄悄腐烂：按发布时间取稳定通道（正式版与 `-rc.*`）最新
+3 个、开发通道（`-alpha.*`、`-beta.*`）最新 3 个。上游真正损坏的版本会连同原因列在该
+脚本的 `BROKEN` map 中，跳过时不会占用该通道的名额，并表现为 CI 警告而不是红灯 job。
 
 在本地对任意已安装的 DSH 运行 harness：
 
@@ -327,9 +334,20 @@ URL 告终——第一次打 tag 的发布正是如此。
 同步，并断言文件收到了内容；只有在这个层面上该 bug 才可观察。
 
 `bindings` 场景覆盖绑定契约，这些都是单元测试触及不到的：新绑定是手动的
-（`autoSync === false`）且被勾选，列表会报告哪一侧更新，取消勾选会把该绑定从批量运行中
-移除（证据是它的 `lastSyncAt`，因为配对本身就执行了第一次同步），重新勾选会把它放回去并
-写入一个非空文件，而方向 `auto` 在没有任何变化时什么都不做，但一旦来源被追加就会导入。
+（`autoSync === false`）且被勾选，会话刷新默认 12 小时、绑定状态刷新默认 1 小时，
+列表会报告哪一侧更新，`refreshBindings` 只重新比较而不写入，同步完成会返回该绑定刷新后的
+比较结果，取消勾选会把该绑定从批量运行中移除（证据是它的 `lastSyncAt`，因为配对本身就执行
+了第一次同步），重新勾选会把它放回去并写入一个非空文件，而方向 `auto` 在没有任何变化时
+什么都不做，但一旦来源被追加就会同时跑两个增量方向。
+
+`continuation` 场景对 **Codex CLI、Claude Code、Antigravity** 各跑两轮双向续聊：每轮先向
+外部工具的原生转录追加一次后续问答并同步进 DSH；随后一次重复同步必须是空操作；再让 DSH
+自己增长（把另一份转录导入同一个 DSH 会话，效果等同于用户在 DSH 里继续提问），主绑定必须
+把这一轮以该工具自己的原生格式恰好导出一次，并且不会把刚导出的内容当作回显再导入。
+这个场景暴露了一个真实的比较 bug：DSH 建会话时写入的元数据事件带的是当前墙钟时间，而导入
+的后续问答带的是原转录里更早的时间戳，于是日志明明增长了，“最新事件时间”却没变。
+`state.dshEventCountAtSync` 记录上次同步时日志的事件数，`compareSides()` 把事件数变化
+也视为 DSH 有变动。
 
 ## 标题是对话的一部分
 
@@ -500,8 +518,15 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 - **`both` —— 每一侧都补齐。** 两个方向总是都运行。每个方向各自维护游标
   （导入用 `state.dshSeqs`，导出用 `state.outSeqs`），只追加另一侧还没有的内容。
   运行两次不会增加任何东西，所以不需要也不希望做比较。
-- **`auto` —— 较新的副本胜出。** 只运行一个方向，由 `compareSides()` 选择；两侧一致时
-  结果为 `none`，什么都不会写入。
+- **`auto` —— 双向增量。** 默认值。只要任一侧自上次同步后有变化，两个方向都做增量追加
+  （先导出、后导入）；两侧一致时结果为 `none`，什么都不会写入。它不再只选一个「较新」的
+  赢家，因为两侧在两次同步之间各自续聊的内容都必须保留。
+
+双向同步里两个环节的顺序很关键：**导出先于导入**。先导出会推进 `state.outSeqs`，越过所有
+等待导出的 DSH 消息；如果先导入，外部工具的新消息会先追加进日志，导出游标随后被推到日志
+末尾，之前 DSH 侧的新回复就被静默跳过。`appendSession` 也不再信任 `state.dshSeqs`（它只
+记录导入进度，用户一续聊就过期），而是读取实时日志当前长度作为下一个 seq，于是第二次续聊
+的导入会接在用户自己的回合之后，而不会因 append-seq mismatch 被拒绝。
 
 这里曾有一个真实的 bug，直到某个场景把它抓住：`state.outSeqs[sessionId]` 记录的是
 **最后导出的 seq**，而 `readDshSessionMessages({fromSeq})` 把 `fromSeq` 当作**包含端点**的
@@ -542,14 +567,20 @@ panellist 条目（连同其组件），让侧边栏自己去取图标字形。
 
 ## 哪一侧更新
 
-`lib/newer.js` 根据比较结果决定方向，而比较以 `lastSyncAt` 加上上次成功同步时记录的时间戳
-（文件的 mtime 和大小，以及最新的 DSH 事件时间）为基准，而不是直接比较两个时间戳。
+`lib/newer.js` 根据比较结果决定方向，而比较以 `lastSyncAt` 加上上次成功同步时记录的标记
+（文件的 mtime 和大小、最新的 DSH 事件时间，以及 DSH 日志的事件数）为基准，而不是直接比较
+两个时间戳。
 
 原因是这两个数字含义不同。DSH 事件的 `time` 是对话自身的时间戳，因此导入一年前的
 rollout 会写入一年前的时间戳；文件的 `mtime` 是它落到这块磁盘上的时间，所以复制一下就能
-让古老的内容看起来很新。直接比较会把刚复制过来的旧文件永远判成胜者，下一次自动同步在
+让古老的内容看起来很新。直接比较会把刚复制过来的旧文件永远判成胜者，下一次比较在
 每次轮询时都会重新导入它——这正是实际发生的事：某个对话有 329 天历史的 fixture 被报告为
 "the source changed 329d after DSH did"，因为它的 mtime 很新。
+
+事件数之所以必要，是因为只看事件时间无法发现一次导入的后续问答：DSH 建会话时写入的
+元数据事件带的是当前墙钟时间，而导入的消息带的是原转录里更早的时间戳，所以日志增长了，
+“最新事件时间”却可能没有变化。因此 `state.dshEventCountAtSync` 只要变了，就视为 DSH
+有变动；时间比较则保留给尚未记录事件数的旧状态。
 
 改问*这一侧自上次同步后有没有变化？*是对称的，也没有这种失效模式。两个后果已被测试固定：
 

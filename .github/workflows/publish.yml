@@ -73,7 +73,18 @@ jobs:
         run: |
           npm --version
           node -e 'const [maj,min]=require("child_process").execSync("npm --version").toString().trim().split(".").map(Number); if (maj<11||(maj===11&&min<5)) { console.error("::error::trusted publishing needs npm >= 11.5.1, found "+maj+"."+min); process.exit(1) }'
+      - name: Skip when this version is already published
+        id: already-published
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if npm view "dsh-conversation-sync@${version}" version --json >/dev/null 2>&1; then
+            echo "dsh-conversation-sync@${version} is already on npm; skipping publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish with provenance
+        if: steps.already-published.outputs.skip != 'true'
         run: npm publish --access public --provenance
         env:
           # Deliberately NOT set: no NODE_AUTH_TOKEN. With OIDC the CLI obtains

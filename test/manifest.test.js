@@ -81,7 +81,8 @@ test('manifest: declares the DSH range it is tested against', async () => {
   // both, because `storeNewSession` picks the creation path at runtime.
   for (const version of [
     '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2',
-    '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2',
+    '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1',
+    '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
   ]) {
     assert.ok(satisfiesRange(version, pkg.engines.dsh), `${version} must be admitted`)
   }
