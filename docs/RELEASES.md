@@ -4,6 +4,33 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.4 — 2026-12-18
+
+- **TRAE IDE (international + China) is now a source.** TRAE's IDE stores each
+  conversation in an encrypted SQLCipher database at
+  `<appData>/Trae{ CN}/ModularData/ai-agent/database.db` (also `TRAE SOLO{ CN}`
+  and the older `ai-chat` path), not in the `~/.trae/cli` rollouts that the
+  existing TRAE CLI kind reads. A new `TRAE IDE` kind discovers those databases
+  on local and SSH machines, decrypts a private snapshot (merging committed WAL
+  frames) and imports `chat_session`, `chat_message` and
+  `chat_message_general` / `chat_message_task` rows. User text, the assistant's
+  `finish` summary and its reasoning are kept; older databases fall back to
+  `history_v2`.
+- **Guarded offline export back into the TRAE IDE database.** DSH follow-ups can
+  be appended to an existing TRAE IDE session: the plugin refuses while TRAE is
+  running, backs up `database.db` + `-wal` + `-shm`, writes native rows with
+  SQLite into a decrypted snapshot, re-encrypts it with TRAE's shared key
+  (AES-256-CBC + HMAC-SHA512, a new IV per page), atomically replaces the store
+  and re-decrypts/re-reads it to verify. Any failure restores the backup. Export
+  is offline only and only appends to existing sessions.
+- **Docs and tests.** README, FORMATS and TECHNICAL (both languages) describe
+  the new kind and the export guard. New unit tests cover page decryption,
+  tampering, message mapping, re-encryption, process/sidecar guarding, backup
+  retention and byte-for-byte restore; a new `traeide` end-to-end scenario
+  scans, imports, exports to a second session and re-imports the result.
+
+Verified with 402 unit tests and 18 end-to-end scenarios on DSH 0.3.0-rc.4.
+
 ## 1.2.3 — 2026-12-18
 
 - **Session trees are shorter by default.** The two session/machine trees now

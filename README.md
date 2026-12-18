@@ -23,7 +23,9 @@ over SSH.
    two-way incremental, or newer-overwrites-older. Codex CLI, Claude Code,
    Antigravity, WorkBuddy, TRAE and Kimi Code are covered end-to-end with
    repeated follow-ups in both directions, and reasoning blocks and tool calls
-   survive the round trip.
+   survive the round trip. The TRAE **IDE** (international and China builds)
+   is covered too: its encrypted SQLCipher history is read directly, and DSH
+   follow-ups can be exported back while TRAE is closed (guarded offline).
 2. **Remote-SSH machines are first-class.** Sessions do not have to live on this
    machine. The plugin reads `~/.ssh/config` and treats the local machine, every
    SSH host, and every **jump host** as a source you can sync with.

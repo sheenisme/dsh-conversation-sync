@@ -3,6 +3,28 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.2.4 — 2026-12-18
+
+- **TRAE IDE（国际版 + 国内版）成为新来源。** TRAE IDE 把每个会话存在加密的
+  SQLCipher 数据库里：`<appData>/Trae{ CN}/ModularData/ai-agent/database.db`
+  （也有 `TRAE SOLO{ CN}`，旧版为 `ai-chat` 路径）；原来的 `TRAE` 类型读取的是
+  `~/.trae/cli` 的 TRAE CLI rollout，位置并不一样。新增的 `TRAE IDE` 类型会在本机与
+  SSH 机器上发现这些数据库，解密一份私有快照（并入已提交的 WAL 帧），读取
+  `chat_session`、`chat_message` 以及 `chat_message_general` / `chat_message_task`。
+  用户正文、助手的 `finish` 摘要与推理都会保留；没有 `chat_message` 的旧库回退到
+  `history_v2`。
+- **带强保护的 TRAE IDE 离线导出。** DSH 的新轮次可以追加到已存在的 TRAE IDE 会话：
+  TRAE 运行时插件拒绝写入；写入前备份 `database.db` + `-wal` + `-shm`，在解密快照上用
+  SQLite 写入原生行，再用 TRAE 共享密钥重新加密（AES-256-CBC + HMAC-SHA512，每页新 IV），
+  原子替换存储，之后重新解密读回校验；任何一步失败都恢复备份。导出只允许离线进行，
+  且只向已有会话追加。
+- **文档与测试。** README、FORMATS、TECHNICAL（中英文）补充了新类型与导出保护说明。
+  新增单元测试覆盖逐页解密、篡改页拒绝、消息映射、重新加密、进程/边车文件守卫、
+  备份保留与逐字节恢复；新增 `traeide` 端到端场景，走通扫描 → 导入 → 导出到第二个
+  会话 → 再导入。
+
+验证：402 个单元测试、DSH 0.3.0-rc.4 上 18 个端到端场景。
+
 ## 1.2.3 — 2026-12-18
 
 - **会话树默认更矮。** 两棵会话/机器树默认高度由固定 320px 降为 240px，面板间距也略微收紧，
