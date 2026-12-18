@@ -19,10 +19,11 @@ over SSH.
 **Two headline features:**
 
 1. **Real bidirectional sync.** New messages on either side propagate to the
-   other. You choose the direction per pair of sessions: import, export, or
-   either of the two-sided modes. Codex CLI, Claude Code and Antigravity are
-   covered end-to-end with repeated follow-ups in both directions, and
-   reasoning blocks and tool calls survive the round trip.
+   other. You choose the direction per pair of sessions: import, export,
+   two-way incremental, or newer-overwrites-older. Codex CLI, Claude Code,
+   Antigravity, WorkBuddy, TRAE and Kimi Code are covered end-to-end with
+   repeated follow-ups in both directions, and reasoning blocks and tool calls
+   survive the round trip.
 2. **Remote-SSH machines are first-class.** Sessions do not have to live on this
    machine. The plugin reads `~/.ssh/config` and treats the local machine, every
    SSH host, and every **jump host** as a source you can sync with.
@@ -93,11 +94,13 @@ interval and its own manual button in the panel:
   sessions and re-reads the DSH session list. **Refresh sessions** rescans now.
   A scan also starts in the background as soon as the plugin loads, whether or
   not the panel was ever opened.
-- **Binding refresh** (under the bindings table; `bindingRefreshHours`,
-  default **1h**): re-compares both sides of every binding and updates the
-  “newer side” column. **Refresh bindings** compares now. It is status only —
-  it never syncs, and every sync automatically refreshes its binding once
-  after it completes. Syncing itself is always a manual action.
+- **Binding refresh** (at the top of the bindings area, above the bindings
+  table; `bindingRefreshHours`, default **1h**): re-compares both sides of
+  every binding and updates the “newer side” column. The interval select offers
+  five choices — 10 minutes, 30 minutes, 1 hour, 3 hours and 6 hours.
+  **Refresh bindings** compares now. It is status only — it never syncs, and
+  every sync automatically refreshes its binding once after it completes.
+  Syncing itself is always a manual action.
 
 ## Safety
 
@@ -131,11 +134,12 @@ and an entry the plugin cannot recognise is never deleted.
 npm test        # unit tests, node:test, no network and no DSH needed
 ```
 
-389 unit tests cover the pure modules; CI additionally installs the packed plugin
+390 unit tests cover the pure modules; CI additionally installs the packed plugin
 into six real DSH releases — the three newest stable releases and the three
 newest dev releases — and drives the actual RPC surface through seventeen
 scenarios, including multi-round bidirectional continuation on Codex CLI,
-Claude Code and Antigravity. See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
+Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code.
+See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
 for what each CI job proves and how to run the harness locally.
 
 ## License

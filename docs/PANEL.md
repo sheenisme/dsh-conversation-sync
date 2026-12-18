@@ -67,7 +67,7 @@ The arrows point at where the text goes, so a button never has to be decoded:
 | --- | --- |
 | **← Import into DSH** | Append the machine session into the selected DSH session. The machine file is not touched. |
 | **Export to machine →** | Append the DSH session into the selected machine file. DSH is not touched. |
-| **Each side catches up** ⇄ | Both legs, always: each side receives what the other has and it does not. Running it twice adds nothing — this is the merge choice. |
+| **Newer overwrites older** | Compare both sides and write only from the newer side into the older one. Does nothing when they are already in step. |
 | **Two-way incremental (auto)** ⤵ | When either side changed since the last sync, run both legs as incremental appends; does nothing when the two are in step. |
 
 The group is framed and captioned because those four buttons act on the two
@@ -79,9 +79,11 @@ selections above and on nothing else; they stay disabled until both exist.
   defaults to **12 hours**; **Refresh sessions** rescans the enabled machines
   and re-reads the DSH session list immediately. The age of the machine list is
   shown next to it.
-- **Binding refresh** sits under the bindings table. Its interval selector
-  defaults to **1 hour**; **Refresh bindings** re-compares both sides of every
-  binding immediately and updates the newer-side column.
+- **Binding refresh** sits at the **top of the bindings area**, above the
+  bindings table. Its interval selector offers five choices — 10 minutes,
+  30 minutes, 1 hour, 3 hours and 6 hours — with **1 hour** as the default;
+  **Refresh bindings** re-compares both sides of every binding immediately and
+  updates the newer-side column.
 
 The two controls are fully independent: each has its own timer, cache,
 in-flight state and button. Pressing one never triggers, disables or waits for
@@ -100,7 +102,7 @@ click cannot leave the table half-updated), a count of `checked/total`, and
 - a **checkbox** — only checked bindings are synced, by a bulk run or by
   **Sync checked**;
 - a **direction** — `Two-way incremental (auto)` (the default for a new binding),
-  `Each side catches up`, or a pinned single leg;
+  `Newer overwrites older`, or a pinned single leg;
 - the **newer side** at that moment, with the reason on hover;
 - **Sync now** (this row only) and **Remove**. Remove asks first, in the row it
   belongs to — the button turns into **Remove** / **Cancel** — so nothing is
@@ -108,6 +110,14 @@ destroyed by a single misclick and the question never blocks the rest of the app
 
 There is deliberately **no automatic background sync**: every sync here writes
 into another tool's live files, so it happens when you ask for it.
+
+## Scrolling
+
+Opened from the sidebar icon, the panel is the whole main column, so the page
+itself scrolls when the sessions or bindings overflow — the bottom of a long
+binding list is always reachable. The session and machine trees and the
+bindings table keep their own scrollbars, now 12px wide and higher-contrast so
+they are easy to find.
 
 ## The strip at the top
 

@@ -5,9 +5,9 @@
 ## 两个核心特性
 
 - **双向同步。** 一个绑定把机器侧的外部会话（一个 JSONL 文件、一个 DeepSeek 导出 ZIP、……）
-  与一个或多个 DSH 会话以及一个 `direction` 关联起来：`in`（外部 → DSH）、`out`（DSH → 外部）
-  或 `both`。宿主轮询每个绑定，只按启用的方向搬运新记录，并给写入的内容打标记，
-  以免把它回传。
+  与一个或多个 DSH 会话以及一个 `direction` 关联起来：`auto`（双向增量，默认）、`newer`
+  （用较新的覆盖较旧的）、`in`（外部 → DSH）或 `out`（DSH → 外部）。同步始终是手动动作；
+  宿主只按启用的方向搬运新记录，并给写入的内容打标记，以免把它回传。
 - **Remote-SSH 作为平级机器。** 宿主在启动时（以及每 30 秒）读取本地
   `~/.ssh/config`。本机始终是机器 `local`；每一个 SSH `Host` 段都成为一台机器
   （`ssh:<pattern>`）；**每个 ProxyJump 目标也各自成为一台机器**
@@ -111,12 +111,14 @@ Codex 的 rollout 还会把每个用户回合写成 `event_msg` 行（它的列�
 未知的 DSH 会话 id 会失败并提示 *"DSH session … does not exist; re-select it on the left"*
 ——以前它会返回 `written: 0`，就好像导出成功了一样。
 
-**`both`** 在一个绑定中同时运行两个方向。`dshSyncId` 标记加上 DSH 序列水位线可防止无限回传。
+**双向运行** 会带上 `dshSyncId` 标记与 DSH 序列水位线，防止无限回传；配置的方向决定运行哪几条腿（见下文「两种双向方向」）。
 
 **刷新节奏。** 两条独立的时间表，在面板上也有各自独立的控件。**会话刷新**
 （`scanRefreshHours`，默认 12 小时）由 30 秒 tick 检查是否到期，到期就重扫已启用的机器并
 重新读取 DSH 会话列表；**刷新会话** 按钮调用 `sessions {force:true, wait:false}`，启动重扫
-但不阻塞窗口。**绑定刷新**（`bindingRefreshHours`，默认 1 小时）由 `pollIntervalMs` tick
+但不阻塞窗口。**绑定刷新**（`bindingRefreshHours`，默认 1 小时；面板提供五档间隔——
+10 分钟、30 分钟、1 小时、3 小时、6 小时，`normalizeBindingRefreshHours()` 会把其它取值
+吸附到最近的一档，0 或非法值回退到 1 小时）由 `pollIntervalMs` tick
 检查是否到期，到期就重新比较每个已勾选且启用的绑定两端；**刷新绑定** 按钮调用
 `refreshBindings`，立刻对所有绑定做同一件事。两者都只更新状态、绝不写入；同步始终是显式
 的 `sync` RPC。每次同步完成后，还会通过同一个 `refreshBindingsStatus()` 对刚同步的绑定
@@ -245,7 +247,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 
 ## Testing
 
-`npm test` 运行 389 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
+`npm test` 运行 390 个单元测试（`node:test`，不需要网络也不需要 DSH）。每种工具格式在
 `test/fixtures/` 里都有一个 fixture，会被推过真实的流水线——
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents`——因此断言针对的是导入后的对话
 内容，而不是内部结构。`test/dsh-sessions.test.js` 固定了列表契约（一行的 `count` 是消息数，
@@ -282,7 +284,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | --- | --- |
 | `unit` | 纯模块行为正常，覆盖最旧的支持版本 Node (24.9.0) 和最新的 24.x |
 | `compatibility` | 插件在**最新 3 个稳定版 + 3 个开发版 DSH 版本**上都能激活并导入对话 |
-| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，以及 Codex CLI / Claude Code / Antigravity 的多轮双向续聊 |
+| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，以及 Codex CLI / Claude Code / Antigravity / WorkBuddy / TRAE / Kimi Code 的多轮双向续聊 |
 
 只有 `boot-check` 退出 0，一个版本才算受支持，这要求既没有 bundle 激活失败，也确实有
 对话落进了 DSH 会话。版本列表在运行时由 `scripts/ci/recent-versions.mjs` 解析，而不是
@@ -336,11 +338,12 @@ URL 告终——第一次打 tag 的发布正是如此。
 `bindings` 场景覆盖绑定契约，这些都是单元测试触及不到的：新绑定是手动的
 （`autoSync === false`）且被勾选，会话刷新默认 12 小时、绑定状态刷新默认 1 小时，
 列表会报告哪一侧更新，`refreshBindings` 只重新比较而不写入，同步完成会返回该绑定刷新后的
-比较结果，取消勾选会把该绑定从批量运行中移除（证据是它的 `lastSyncAt`，因为配对本身就执行
-了第一次同步），重新勾选会把它放回去并写入一个非空文件，而方向 `auto` 在没有任何变化时
-什么都不做，但一旦来源被追加就会同时跑两个增量方向。
+比较结果，五档绑定刷新间隔可以往返保存，取消勾选会把该绑定从批量运行中移除（证据是它的
+`lastSyncAt`，因为配对本身就执行了第一次同步），重新勾选会把它放回去并写入一个非空文件，
+方向 `auto` 在没有任何变化时什么都不做、一旦来源被追加就会同时跑两个增量方向，方向 `newer`
+在来源被编辑后只导入（`direction: 'in'`）而两侧一致时什么都不做。
 
-`continuation` 场景对 **Codex CLI、Claude Code、Antigravity** 各跑两轮双向续聊：每轮先向
+`continuation` 场景对 **Codex CLI、Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code** 各跑两轮双向续聊：每轮先向
 外部工具的原生转录追加一次后续问答并同步进 DSH；随后一次重复同步必须是空操作；再让 DSH
 自己增长（把另一份转录导入同一个 DSH 会话，效果等同于用户在 DSH 里继续提问），主绑定必须
 把这一轮以该工具自己的原生格式恰好导出一次，并且不会把刚导出的内容当作回显再导入。
@@ -514,14 +517,17 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 
 ## 两种双向方向，以及为什么两者都存在
 
-`both` 和 `auto` 回答的是不同的问题，这就是面板提供两者而不是一个「双向」开关的原因：
+`auto` 和 `newer` 回答的是不同的问题，这就是面板提供两者而不是一个「双向」开关的原因：
 
-- **`both` —— 每一侧都补齐。** 两个方向总是都运行。每个方向各自维护游标
-  （导入用 `state.dshSeqs`，导出用 `state.outSeqs`），只追加另一侧还没有的内容。
-  运行两次不会增加任何东西，所以不需要也不希望做比较。
 - **`auto` —— 双向增量。** 默认值。只要任一侧自上次同步后有变化，两个方向都做增量追加
-  （先导出、后导入）；两侧一致时结果为 `none`，什么都不会写入。它不再只选一个「较新」的
-  赢家，因为两侧在两次同步之间各自续聊的内容都必须保留。
+  （先导出、后导入）；两侧一致时结果为 `none`，什么都不会写入。它不选单一「较新」赢家，
+  因为两侧在两次同步之间各自续聊的内容都必须保留。
+- **`newer` —— 用较新的覆盖较旧的。** 比较两端，只运行来自较新一侧的那条腿：来源更新时
+  为 `in`，DSH 更新时为 `out`，两侧一致时什么都不做。来源缺失或为空时只能导出。这条腿仍是
+  增量的——把较旧一侧补齐到较新一侧已有的内容，不会截断较旧的文件。
+- **`both` —— 历史存储值。** 1.2.2 之前保存的绑定可能仍是 `both`，它过去表示「两边互相
+  补齐」，这正是现在 `auto` 的行为，所以读取或同步旧绑定时会把 `both` 规范化为 `auto`。
+  面板只提供 `auto`、`newer`、`in`、`out` 四个选项。
 
 双向同步里两个环节的顺序很关键：**导出先于导入**。先导出会推进 `state.outSeqs`，越过所有
 等待导出的 DSH 消息；如果先导入，外部工具的新消息会先追加进日志，导出游标随后被推到日志

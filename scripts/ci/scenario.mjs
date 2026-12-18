@@ -23,7 +23,7 @@
  *   safety    pre-flight refusal, pre-sync backup, append continuation, "both"
  *   placements the two entry switches default on and toggle independently
  *   bindings  manual sync, hourly status-only refresh, checkbox gates syncing, auto is two-way incremental
- *   continuation  repeated follow-ups import on Codex, Claude Code and Antigravity
+ *   continuation  repeated follow-ups import on Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -645,6 +645,18 @@ const scenarios = {
     assert(prefs.preferences?.bindingRefreshHours === 1, `binding status refresh does not default to 1h: ${JSON.stringify(prefs)}`)
     assert(prefs.preferences?.scanRefreshHours === 12, `session refresh does not default to 12h: ${JSON.stringify(prefs)}`)
 
+    // The binding-refresh control offers five intervals: 10m, 30m, 1h, 3h and
+    // 6h. The host snaps whatever it is given to one of them, and restores the
+    // 1h default afterwards.
+    const snapped = []
+    for (const minutes of [10, 30, 60, 180, 360]) {
+      const saved = await rpc({ action: 'setPreferences', bindingRefreshHours: minutes / 60 })
+      snapped.push(Math.round((saved.preferences?.bindingRefreshHours ?? 0) * 60))
+    }
+    assert(JSON.stringify(snapped) === JSON.stringify([10, 30, 60, 180, 360]),
+      `the five binding refresh intervals did not round-trip: ${JSON.stringify(snapped)}`)
+    await rpc({ action: 'setPreferences', bindingRefreshHours: 1 })
+
     // The panel's own "Refresh bindings" button: explicit, unconditional and
     // status-only. It returns a fresh comparison for every binding and must not
     // sync anything.
@@ -731,6 +743,26 @@ const scenarios = {
     assert((auto2Result.imported ?? 0) > 0,
       `auto did not import the edited source: ${JSON.stringify(auto2Result)}`)
     const autoResult2 = auto2Result
+
+    // "Newer overwrites older": when the sides are in step nothing runs; after
+    // an edit on the source the newer side's change is imported with direction
+    // 'in' (not both legs, unlike auto).
+    await rpc({ action: 'setBinding', id: outId, direction: 'newer' })
+    const newerNoop = await rpc({ action: 'sync', id: outId })
+    const newerNoopResult = newerNoop.results?.[0] ?? newerNoop
+    assert(newerNoopResult.direction === 'none' && newerNoopResult.skipped,
+      `newer-wins did work when nothing had changed: ${JSON.stringify(newerNoopResult)}`)
+    await fs.appendFile(target, JSON.stringify({
+      type: 'user', timestamp: new Date().toISOString(),
+      message: { role: 'user', content: [{ type: 'text', text: 'newer wins edit' }] },
+    }) + '\n')
+    const newerImport = await rpc({ action: 'sync', id: outId })
+    const newerImportResult = newerImport.results?.[0] ?? newerImport
+    assert(!newerImportResult.error, `a newer-wins sync failed: ${JSON.stringify(newerImportResult)}`)
+    assert(newerImportResult.direction === 'in',
+      `newer-wins did not import from the newer source: ${JSON.stringify(newerImportResult)}`)
+    assert((newerImportResult.imported ?? 0) > 0,
+      `newer-wins imported nothing from the edited source: ${JSON.stringify(newerImportResult)}`)
 
     // Select-all is one round trip and must be reversible.
     const allOff = await rpc({ action: 'setBindingAll', checked: false })
@@ -971,8 +1003,8 @@ const scenarios = {
   /**
    * Bidirectional continuation, multiple rounds, on the real sync engine.
    *
-   * Codex, Claude Code and Antigravity each get a native transcript that keeps
-   * growing in BOTH directions:
+   * Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code each get a
+   * native transcript that keeps growing in BOTH directions:
    *   - the external tool continues: two native follow-up rows are appended;
    *   - DSH continues: another small transcript is imported into the same DSH
    *     session (exactly what a user's own turn does to the log);
@@ -997,11 +1029,15 @@ const scenarios = {
         if (!line || !line.includes(needle)) continue
         let obj
         try { obj = JSON.parse(line) } catch { continue }
-        const canonical = kind === 'codex'
+        const canonical = kind === 'codex' || kind === 'trae'
           ? obj.type === 'response_item' && obj.payload?.type === 'message'
           : kind === 'claude'
             ? (obj.type === 'user' && obj.message?.role === 'user') || obj.type === 'assistant'
-            : obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE'
+            : kind === 'workbuddy'
+              ? obj.type === 'message' && (obj.role === 'user' || obj.role === 'assistant')
+              : kind === 'kimi'
+                ? obj.type === 'context.append_message' && (obj.message?.role === 'user' || obj.message?.role === 'assistant')
+                : obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE'
         if (canonical && JSON.stringify(obj).includes(needle)) count += 1
       }
       return count
@@ -1019,6 +1055,24 @@ const scenarios = {
         JSON.stringify({ step_index: nextStep, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: stamp(round * 10), content: `<USER_REQUEST>${text} question ${round}</USER_REQUEST>` }),
         JSON.stringify({ step_index: nextStep + 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: stamp(round * 10 + 1), content: `${text} answer ${round}`, model: 'gemini-pro' }),
       ].join('\n') + '\n',
+      workbuddy: (round, text) => {
+        const ms = offset => Date.UTC(2026, 0, 2, 3, 5, offset)
+        return [
+          JSON.stringify({ type: 'message', id: `wb-${round}-u`, role: 'user', content: [{ type: 'input_text', text: `${text} question ${round}` }], timestamp: ms(round * 10) }),
+          JSON.stringify({ type: 'message', id: `wb-${round}-a`, role: 'assistant', content: [{ type: 'output_text', text: `${text} answer ${round}` }], timestamp: ms(round * 10 + 1) }),
+        ].join('\n') + '\n'
+      },
+      // TRAE's CLI writes Codex-style rollouts; real user input also carries an
+      // event_msg.user_message row (see docs/FORMATS.md). Emit the same shape.
+      trae: (round, text) => [
+        JSON.stringify({ timestamp: stamp(round * 10), type: 'event_msg', payload: { type: 'user_message', message: `${text} question ${round}` } }),
+        JSON.stringify({ timestamp: stamp(round * 10), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `${text} question ${round}` }] } }),
+        JSON.stringify({ timestamp: stamp(round * 10 + 1), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `${text} answer ${round}` }] } }),
+      ].join('\n') + '\n',
+      kimi: (round, text) => [
+        JSON.stringify({ type: 'context.append_message', timestamp: stamp(round * 10), message: { role: 'user', content: [{ type: 'text', text: `${text} question ${round}` }] } }),
+        JSON.stringify({ type: 'context.append_message', timestamp: stamp(round * 10 + 1), message: { role: 'assistant', content: [{ type: 'text', text: `${text} answer ${round}` }] } }),
+      ].join('\n') + '\n',
     }
     // A tiny Claude transcript used only to make DSH grow between two syncs,
     // the same way a user typing a follow-up in DSH does.
@@ -1028,12 +1082,24 @@ const scenarios = {
     ].join('\n') + '\n'
 
     const summary = {}
-    for (const kind of ['codex', 'claude', 'antigravity']) {
+    const labels = {
+      codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity',
+      workbuddy: 'WorkBuddy', trae: 'TRAE', kimi: 'Kimi',
+    }
+    for (const kind of ['codex', 'claude', 'antigravity', 'workbuddy', 'trae', 'kimi']) {
       const format = FORMATS.find(item => item.kind === kind)
-      const label = kind === 'codex' ? 'Codex' : kind === 'claude' ? 'Claude' : 'Antigravity'
+      const label = labels[kind]
       const dir = path.join(args.home, `continuation-${kind}`)
       await fs.mkdir(dir, { recursive: true })
-      const target = path.join(dir, kind === 'claude' ? 'c0000000-0000-4000-8000-000000000001.jsonl' : `${kind}-native.jsonl`)
+      // Kimi's wire log lives at <session>/agents/main/wire.jsonl and its
+      // state.json sits two levels up; give it that layout so the export's
+      // state file lands inside the scenario directory.
+      const target = kind === 'claude'
+        ? path.join(dir, 'c0000000-0000-4000-8000-000000000001.jsonl')
+        : kind === 'kimi'
+          ? path.join(dir, 'wd_ci', 'ses_ci', 'agents', 'main', 'wire.jsonl')
+          : path.join(dir, `${kind}-native.jsonl`)
+      await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.copyFile(path.join(args.fixtures, format.file), target)
       let nextStep = 0
       if (kind === 'antigravity') {

@@ -4,9 +4,10 @@
 
 - **Bidirectional sync.** A binding associates a machine-side external session
   (a JSONL file, a DeepSeek export ZIP, ...) with one or more DSH sessions and a
-  `direction`: `in` (external → DSH), `out` (DSH → external), or `both`. The host
-  polls each binding, moves only new records in the enabled direction(s), and
-  tags what it writes so it never echoes it back.
+  `direction`: `auto` (two-way incremental, the default), `newer` (newer
+  overwrites older), `in` (external → DSH) or `out` (DSH → external). A sync is
+  always a manual action; the host moves only new records in the chosen
+  direction(s) and tags what it writes so it never echoes it back.
 - **Remote-SSH as a first-class machine.** The host reads the local
   `~/.ssh/config` at startup (and every 30 s). The local machine is always
   machine `local`; every SSH `Host` stanza becomes a machine
@@ -133,17 +134,21 @@ exporting to either is rejected with a clear error rather than a silent no-op.
 An unknown DSH session id fails with *"DSH session … does not exist; re-select it
 on the left"* — it used to return `written: 0` as if the export had succeeded.
 
-**`both`** runs both directions in one binding. `dshSyncId` tags plus DSH
-sequence watermarks prevent infinite echo.
+**Two-sided runs** carry `dshSyncId` tags plus DSH sequence watermarks to
+prevent infinite echo; the configured direction decides which legs run (see
+"Two two-sided directions" below).
 
 **Refresh cadence.** There are two independent schedules, with two independent
 controls in the panel. **Session refresh** (`scanRefreshHours`, default 12h) is
 checked by a 30 s tick and, when due, rescans the enabled machines and re-reads
 the DSH session list; the **Refresh sessions** button calls
 `sessions {force:true, wait:false}`, which starts that rescan without blocking
-the window. **Binding refresh** (`bindingRefreshHours`, default 1h) is checked
-by the `pollIntervalMs` tick and, when due, re-compares both sides of every
-checked, enabled binding; the **Refresh bindings** button calls
+the window. **Binding refresh** (`bindingRefreshHours`, default 1h; the panel
+offers five intervals — 10 minutes, 30 minutes, 1 hour, 3 hours and 6 hours —
+and `normalizeBindingRefreshHours()` snaps any other value to the nearest one,
+with 0 or an invalid value falling back to 1h) is checked by the
+`pollIntervalMs` tick and, when due, re-compares both sides of every checked,
+enabled binding; the **Refresh bindings** button calls
 `refreshBindings`, which does the same immediately for every binding. Both are
 status-only and never write; syncing is always the explicit `sync` RPC. After
 every sync completes, the binding it touched is refreshed once more through the
@@ -313,7 +318,7 @@ published to npm, so no released build can have produced one.
 
 ## Testing
 
-`npm test` runs 389 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
+`npm test` runs 390 unit tests (`node:test`, no network and no DSH needed). Each tool format has a
 fixture in `test/fixtures/` that is pushed through the real pipeline —
 `readJsonlDelta` → `buildEvents` → `messagesFromEvents` — so the assertions are
 about imported conversation content, not internal shapes. `test/dsh-sessions.test.js`
@@ -360,7 +365,7 @@ that unit fixtures cannot:
 | --- | --- |
 | `unit` | the pure modules behave, on the oldest supported Node (24.9.0) and the latest 24.x |
 | `compatibility` | the plugin activates and imports a conversation on the **3 newest stable + 3 newest dev DSH releases** |
-| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, and multi-round bidirectional continuation on Codex CLI, Claude Code and Antigravity |
+| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, and multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code |
 
 A version counts as supported only when `boot-check` exits 0, which requires both
 that no bundle failed to activate and that a conversation really landed in a DSH
@@ -429,13 +434,15 @@ can reach: a new binding is manual (`autoSync === false`) and checked, the
 session refresh defaults to 12 hours and binding status refresh to 1 hour, the
 listing reports which side is newer, `refreshBindings` re-compares without
 syncing, a completed sync returns a fresh comparison for the binding it touched,
-unchecking removes the binding from a bulk run (the witness is its `lastSyncAt`,
-since pairing performs the first sync itself), re-checking puts it back and
-writes a non-empty file, and direction `auto` does nothing when nothing changed
-but runs both incremental legs as soon as the source is appended to.
+the five binding-refresh intervals round-trip, unchecking removes the binding
+from a bulk run (the witness is its `lastSyncAt`, since pairing performs the
+first sync itself), re-checking puts it back and writes a non-empty file,
+direction `auto` does nothing when nothing changed but runs both incremental
+legs as soon as the source is appended to, and direction `newer` imports from an
+edited source (direction `in`) while doing nothing when the sides are in step.
 
 The `continuation` scenario drives repeated follow-ups on **Codex CLI, Claude
-Code and Antigravity** in both directions. Each round appends a native
+Code, Antigravity, WorkBuddy, TRAE and Kimi Code** in both directions. Each round appends a native
 follow-up to the external tool's transcript and syncs it into DSH; then a repeat
 sync must be a no-op; then DSH itself grows (through another transcript imported
 into the same session, exactly what a user's own turn does to the log) and the
@@ -625,18 +632,23 @@ removal now records a line, so a click has an outcome that survives a reload.
 
 ## Two two-sided directions, and why both exist
 
-`both` and `auto` answer different questions, which is why the panel offers both
-rather than one "bidirectional" switch:
+`auto` and `newer` answer different questions, which is why the panel offers
+both rather than one "bidirectional" switch:
 
-- **`both` — each side catches up.** Both legs always run. Each leg keeps its own
-  cursor (`state.dshSeqs` for the import, `state.outSeqs` for the export) and only
-  appends what the other side does not already have. Running it twice adds
-  nothing, so no comparison is needed or wanted.
 - **`auto` — two-way incremental.** The default. When either side changed since
   the last sync, both legs run as incremental appends (export first, then
   import); when the two sides are in step the result is `none` and nothing is
   written. It never picks a single "newer" winner, because follow-ups made on
   both sides between two syncs must both survive.
+- **`newer` — newer overwrites older.** Compare the two sides and run only the
+  leg from the newer side: `in` when the source is newer, `out` when DSH is
+  newer, and nothing when they are in step. A missing or empty source can only
+  be exported to. The leg is still incremental — it brings the older side up to
+  date with what the newer side has — it does not truncate the older file.
+- **`both` — legacy stored value.** Bindings saved before 1.2.2 may still say
+  `both`, which used to mean "each side catches up". That is what `auto` performs
+  now, so `both` is normalised to `auto` wherever a stored binding is read or
+  synced. The panel offers `auto`, `newer`, `in` and `out`.
 
 The order inside a two-sided sync matters: **export runs before import**. Export
 first advances `state.outSeqs` past every DSH message that was waiting; if import

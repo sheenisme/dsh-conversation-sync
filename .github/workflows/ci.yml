@@ -270,7 +270,7 @@ jobs:
           node scripts/ci/scenario.mjs --scenario bindings \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-bindings" --port 5412 --fixtures "$PWD/test/fixtures"
-      - name: Scenario "continuation" (repeated follow-ups on Codex, Claude Code and Antigravity)
+      - name: Scenario "continuation" (repeated follow-ups on Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code)
         run: |
           node scripts/ci/scenario.mjs --scenario continuation \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \

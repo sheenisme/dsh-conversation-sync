@@ -55,9 +55,15 @@ const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'antigravity', 'gemini', 
 // OpenCode lives in SQLite; writing into a live database from a plugin is not
 // safe, so it is import-only for now.
 const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode'])
-// 'auto' means "decide from which side is newer"; 'both' means "keep both legs
-// in step", which still defers to the comparison when the sides disagree.
-const DIRECTIONS = ['in', 'out', 'both', 'auto']
+// Configured directions. 'auto' is the two-way incremental default: when either
+// side moved, both legs run as incremental appends. 'newer' ("newer overwrites
+// older") compares the two sides and only propagates from the newer side.
+// 'in'/'out' pin one leg. 'both' is a legacy stored value from before 1.2.2:
+// it meant "each side catches up", which is exactly what 'auto' does now, so
+// it is normalised to 'auto' wherever a stored binding is read.
+const DIRECTIONS = ['in', 'out', 'auto', 'newer']
+const LEGACY_DIRECTIONS = ['both']
+const normalizeDirection = value => value === 'both' ? 'auto' : value
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 const SCAN_TTL_MS = 15_000
 const SCAN_INTERVAL_MS = 30_000
@@ -78,12 +84,15 @@ const SCAN_INTERVAL_MS = 30_000
  */
 const AUTO_REFRESH_DEFAULT_HOURS = 12
 /**
- * How often bound conversations are checked for new content on the external
- * side. Independent of the machine scan above: a binding is about one
+ * How often bound conversations are re-compared to refresh "which side is
+ * newer". Independent of the session scan above: a binding is about one
  * conversation staying in step, a scan is about discovering which
- * conversations exist. One hour by default, 0 switches it off.
+ * conversations exist. The panel offers five intervals — 10 minutes, 30
+ * minutes, 1 hour, 3 hours and 6 hours — and one hour is the default.
  */
 const BINDING_REFRESH_DEFAULT_HOURS = 1
+/** The five intervals the binding-refresh control offers, in hours. */
+const BINDING_REFRESH_OPTIONS_HOURS = [10 / 60, 30 / 60, 1, 3, 6]
 /**
  * How long one machine's finished scan stays usable.
  *
@@ -118,7 +127,7 @@ const bindingSchema = z.object({
   // A new binding follows whichever side is newer. Pinning a direction is a
   // deliberate choice the user makes afterwards, not the safe default: a fixed
   // direction can push the older copy over the newer one.
-  direction: z.enum(DIRECTIONS).default('auto'),
+  direction: z.enum([...DIRECTIONS, ...LEGACY_DIRECTIONS]).default('auto'),
   keyRef: z.string().optional(),
   // Kept for compatibility with stored bindings; the cadence is governed by
   // the `bindingRefreshHours` preference (1 hour by default).
@@ -220,9 +229,9 @@ const DEFAULT_PREFERENCES = {
   scanRefreshHours: AUTO_REFRESH_DEFAULT_HOURS,
   /**
    * How often bound conversations are re-compared to refresh "which side is
-   * newer", in hours. 0 switches the periodic status refresh off. Defaults to
-   * one hour, separate from the session scan cadence above. This is status
-   * only: it never syncs. Syncing is always a manual action.
+   * newer", in hours. One of BINDING_REFRESH_OPTIONS_HOURS (10 minutes, 30
+   * minutes, 1 hour, 3 hours, 6 hours); one hour by default. Separate from the
+   * session scan cadence above. Status only: it never syncs.
    */
   bindingRefreshHours: BINDING_REFRESH_DEFAULT_HOURS,
   /**
@@ -244,7 +253,7 @@ async function readPreferences() {
         ? Object.fromEntries(Object.entries(parsed.scanMachines).filter(([, value]) => typeof value === 'boolean'))
         : {},
       scanRefreshHours: normalizeRefreshHours(parsed?.scanRefreshHours),
-      bindingRefreshHours: normalizeRefreshHours(parsed?.bindingRefreshHours, BINDING_REFRESH_DEFAULT_HOURS),
+      bindingRefreshHours: normalizeBindingRefreshHours(parsed?.bindingRefreshHours),
       autoSyncDefaultApplied: parsed?.autoSyncDefaultApplied === true,
     }
   } catch {
@@ -265,6 +274,22 @@ function normalizeRefreshHours(value, fallback = AUTO_REFRESH_DEFAULT_HOURS) {
   const hours = Number(value)
   if (!Number.isFinite(hours) || hours <= 0) return fallback
   return Math.min(24, Math.max(1, hours))
+}
+
+/**
+ * Snap a binding-refresh interval to one of the five intervals the control
+ * offers (10 minutes, 30 minutes, 1 hour, 3 hours, 6 hours). Older builds
+ * allowed 0 ("never") and 12/24 hours; those map to the nearest offered value
+ * (0 falls back to the 1-hour default) so the select always has a real value.
+ */
+function normalizeBindingRefreshHours(value, fallback = BINDING_REFRESH_DEFAULT_HOURS) {
+  const hours = Number(value)
+  if (!Number.isFinite(hours) || hours <= 0) return fallback
+  let best = BINDING_REFRESH_OPTIONS_HOURS[0]
+  for (const option of BINDING_REFRESH_OPTIONS_HOURS) {
+    if (Math.abs(option - hours) < Math.abs(best - hours)) best = option
+  }
+  return best
 }
 
 async function writePreferences(next) {
@@ -1231,7 +1256,7 @@ export async function apply(ctx, config = {}) {
   const syncBinding = async (binding, forced = false, directionOverride) => {
     const state = getState(binding.id)
     const machine = machineById(binding.machineId)
-    const configured = directionOverride ?? binding.direction
+    const configured = normalizeDirection(directionOverride ?? binding.direction)
     const context = {
       phase: 'sync',
       path: binding.externalPath,
@@ -1835,7 +1860,7 @@ export async function apply(ctx, config = {}) {
     // Status refresh only. It compares the two sides and updates "which side is
     // newer" — it NEVER writes or imports. Syncing is exclusively a user
     // action (the Sync now button / sync RPC). The cadence is the independent
-    // bindingRefreshHours preference (default 1 hour); 0 disables it.
+    // bindingRefreshHours preference (10 minutes .. 6 hours, default 1 hour).
     let stopped = false
     const tick = async () => {
       if (stopped || refreshingStatuses || !bindingsTable) return
@@ -2019,7 +2044,9 @@ export async function apply(ctx, config = {}) {
           }
         }))
         return Response.json({
-          bindings: list,
+          // A binding stored by an older build may still say 'both'; that was
+          // the old "each side catches up" mode, which 'auto' now performs.
+          bindings: list.map(binding => binding.direction === 'both' ? { ...binding, direction: 'auto' } : binding),
           states: [...statesTable.entries()].map(([, value]) => value),
           comparisons,
         })
@@ -2066,7 +2093,7 @@ export async function apply(ctx, config = {}) {
             : normalizeRefreshHours(body.scanRefreshHours),
           bindingRefreshHours: body.bindingRefreshHours === undefined
             ? current.bindingRefreshHours
-            : normalizeRefreshHours(body.bindingRefreshHours, BINDING_REFRESH_DEFAULT_HOURS),
+            : normalizeBindingRefreshHours(body.bindingRefreshHours),
           autoSyncDefaultApplied: current.autoSyncDefaultApplied,
         }
         await writePreferences(next)
@@ -2165,6 +2192,7 @@ export async function apply(ctx, config = {}) {
           id: raw.id || shortBindingId(),
           name: raw.name || raw.externalPath || 'Untitled binding',
         })
+        if (binding.direction === 'both') binding.direction = 'auto'
         if (!binding.externalPath) return Response.json({ error: 'an external path is required' }, { status: 400 })
         if (!binding.dshSessionIds.length && binding.direction === 'out') {
           return Response.json({ error: 'select a DSH session on the left to export' }, { status: 400 })
@@ -2204,10 +2232,11 @@ export async function apply(ctx, config = {}) {
         if (body.checked !== undefined) next.checked = body.checked !== false
         if (body.autoSync !== undefined) next.autoSync = body.autoSync === true
         if (body.direction !== undefined) {
-          if (!DIRECTIONS.includes(body.direction)) {
+          const direction = normalizeDirection(body.direction)
+          if (!DIRECTIONS.includes(direction)) {
             return Response.json({ error: `unknown direction: ${body.direction}` }, { status: 400 })
           }
-          next.direction = body.direction
+          next.direction = direction
         }
         if (body.enabled !== undefined) next.enabled = body.enabled !== false
         await bindingsTable.put(id, next)

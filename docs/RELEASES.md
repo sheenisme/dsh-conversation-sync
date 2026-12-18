@@ -4,6 +4,27 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.2 — 2026-12-18
+
+- **Bigger, visible scrollbars; the panel scrolls in the sidebar.** The whole
+  plugin page now scrolls vertically when opened from the sidebar icon (long
+  binding lists are fully reachable), and the page, session/machine trees and
+  bindings table use 12px, higher-contrast scrollbars instead of the host's
+  barely visible 5px default.
+- **Binding refresh moved to the top of the bindings area** and now offers five
+  intervals: 10 minutes, 30 minutes, 1 hour, 3 hours and 6 hours (default 1h).
+  Stored values snap to the nearest offered interval.
+- **Newer overwrites older.** The duplicate "each side catches up" option is
+  replaced by `newer`: compare the two sides and only propagate from the newer
+  one (`in` when the source is newer, `out` when DSH is newer, nothing when in
+  step). `auto` remains the default two-way incremental mode; stored legacy
+  `both` bindings are treated as `auto`.
+- **Continuation coverage for six tools.** The bidirectional, two-round
+  continuation scenario now covers WorkBuddy, TRAE and Kimi Code in addition to
+  Codex CLI, Claude Code and Antigravity.
+
+Verified with 390 unit tests and 17 end-to-end scenarios on DSH 0.3.0-rc.4.
+
 ## 1.2.1 — 2026-12-18
 
 A small follow-up to 1.2.0.

@@ -19,6 +19,10 @@ window.__ModuleLoader__.load({
 
     const PKG = 'dsh-conversation-sync'
     const NS = 'conversation-sync'
+    // Binding status refresh intervals, in minutes: the five options offered by
+    // the select at the top of the bindings area. Kept in sync with
+    // BINDING_REFRESH_OPTIONS_HOURS in index.js.
+    const BINDING_REFRESH_OPTIONS_MINUTES = [10, 30, 60, 180, 360]
     // Root-absolute on purpose: the route is served at /api/conversation-sync/rpc
     // (index.js), and every reference plugin registers an absolute path. A
     // relative URL happens to work while the shell is mounted at "/" and 404s
@@ -38,7 +42,25 @@ window.__ModuleLoader__.load({
     // Only semantic tokens: --dsw-static-* would not flip in dark mode, and a
     // literal colour would not follow the theme at all.
     const CSS = `
-.cs-root{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;min-width:0}
+.cs-root{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;min-width:0;
+  /* The main panel is a flex column with overflow hidden. Without this the
+     whole page cannot scroll when opened from the sidebar icon, and the bottom
+     of a long binding list is clipped. In the Settings page the parent is not
+     a flex container, so flex has no effect and the page scrolls as before. */
+  flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-gutter:stable;padding-right:2px;
+  /* Bigger, higher-contrast scrollbars than the host's 5px default. */
+  --dsh-scrollbar-width:12px;--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);
+  scrollbar-width:auto;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2) transparent}
+.cs-root::-webkit-scrollbar,.cs-paneBody::-webkit-scrollbar,.cs-scroll::-webkit-scrollbar{width:12px;height:12px}
+.cs-root::-webkit-scrollbar-track,.cs-paneBody::-webkit-scrollbar-track,.cs-scroll::-webkit-scrollbar-track{
+  background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border-radius:999px}
+.cs-root::-webkit-scrollbar-thumb,.cs-paneBody::-webkit-scrollbar-thumb,.cs-scroll::-webkit-scrollbar-thumb{
+  background:var(--dsw-alias-scrollbar-bg-l2);border:2px solid transparent;border-radius:999px;background-clip:content-box;min-height:36px}
+.cs-root::-webkit-scrollbar-thumb:hover,.cs-paneBody::-webkit-scrollbar-thumb:hover,.cs-scroll::-webkit-scrollbar-thumb:hover{
+  background:var(--dsw-alias-scrollbar-hover-l2);background-clip:content-box}
+.cs-paneBody,.cs-scroll{scrollbar-width:auto;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2) transparent}
 /* Header: one soft accent wash, a real title mark, and the one-line promise.
    Every colour is a DSH semantic token (or a color-mix of one), so light and
    dark themes both work and a user theme override is honoured. */
@@ -115,8 +137,8 @@ window.__ModuleLoader__.load({
   border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);
   border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-business-primary) 55%,transparent);
   background:var(--dsw-alias-bg-layer-2)}
-.cs-paneFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;
-  border-top:.5px solid var(--dsw-alias-border-l2);
+.cs-bindingRefresh{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px 8px 12px;
+  border-bottom:.5px solid var(--dsw-alias-border-l2);
   border-left:2px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,transparent);
   background:var(--dsw-alias-bg-module-platform)}
 .cs-refreshLead{display:flex;flex-direction:column;gap:0;min-width:0;flex:1 1 220px}
@@ -1127,12 +1149,15 @@ window.__ModuleLoader__.load({
                   ] }) }),
                   jsx('td', { children: jsx('select', {
                     className: 'cs-select',
-                    value: binding.direction,
+                    // A binding stored by an older build may still say 'both';
+                    // that is the legacy "each side catches up" mode, which is
+                    // what 'auto' performs now.
+                    value: binding.direction === 'both' ? 'auto' : binding.direction,
                     disabled: busy,
                     onChange: e => void updateBinding(binding.id, { direction: e.target.value }),
                     children: [
-                      jsx('option', { value: 'both', children: t('panel.dirBoth') }),
                       jsx('option', { value: 'auto', children: t('panel.dirAuto') }),
+                      jsx('option', { value: 'newer', children: t('panel.dirNewer') }),
                       jsx('option', { value: 'in', children: t('panel.dirIn') }),
                       jsx('option', { value: 'out', children: t('panel.dirOut') }),
                     ],
@@ -1414,9 +1439,9 @@ window.__ModuleLoader__.load({
             jsx('button', {
               className: 'cs-btn',
               disabled: busy || !left || !right,
-              title: t('panel.bothHint'),
-              onClick: () => void pair('both'),
-              children: t('panel.bidirectional'),
+              title: t('panel.newerHint'),
+              onClick: () => void pair('newer'),
+              children: t('panel.newerPair'),
             }),
             jsx('button', {
               className: 'cs-btn',
@@ -1451,12 +1476,11 @@ window.__ModuleLoader__.load({
               children: t('panel.syncChecked'),
             }),
           ] }),
-          renderBindings(),
-          // ── Binding refresh (bottom) ─────────────────────────────────────
-          // Sits directly under the bindings table it refreshes. Status only:
-          // it re-compares both sides and updates the "newer side" column; it
-          // never syncs and never rescans machines.
-          jsxs('div', { className: 'cs-paneFoot', children: [
+          // ── Binding refresh: top of the bindings area ───────────────────
+          // Status only: re-compares both sides and updates the "newer side"
+          // column; it never syncs and never rescans machines. Five intervals:
+          // 10 minutes, 30 minutes, 1 hour, 3 hours, 6 hours.
+          jsxs('div', { className: 'cs-bindingRefresh', children: [
             jsxs('div', { className: 'cs-refreshLead', children: [
               jsx('span', { className: 'cs-refreshTitle', children: `↻ ${t('panel.bindingRefreshTitle')}` }),
               jsx('span', { className: 'cs-refreshHint', children: t('panel.bindingRefreshHint') }),
@@ -1466,13 +1490,18 @@ window.__ModuleLoader__.load({
                 jsx('span', { children: t('panel.bindingRefresh') }),
                 jsx('select', {
                   className: 'cs-select',
-                  value: String(prefs.bindingRefreshHours ?? 1),
+                  value: String((() => {
+                    const minutes = Math.round((prefs.bindingRefreshHours ?? 1) * 60)
+                    return BINDING_REFRESH_OPTIONS_MINUTES.includes(minutes) ? minutes : 60
+                  })()),
                   disabled: refreshingBindings,
-                  onChange: e => void setPreference({ bindingRefreshHours: Number(e.target.value) }),
-                  children: [0, 1, 6, 12, 24].map(hours => jsx('option', {
-                    value: String(hours),
-                    children: hours === 0 ? t('panel.autoRefreshOff') : format(t('panel.autoRefreshHours'), { hours }),
-                  }, `bindingRefresh${hours}`)),
+                  onChange: e => void setPreference({ bindingRefreshHours: Number(e.target.value) / 60 }),
+                  children: BINDING_REFRESH_OPTIONS_MINUTES.map(minutes => jsx('option', {
+                    value: String(minutes),
+                    children: minutes < 60
+                      ? format(t('panel.autoRefreshMinutes'), { minutes })
+                      : format(t('panel.autoRefreshHours'), { hours: minutes / 60 }),
+                  }, `bindingRefresh${minutes}`)),
                 }),
               ] }),
               jsx('button', {
@@ -1487,6 +1516,7 @@ window.__ModuleLoader__.load({
               }),
             ] }),
           ] }),
+          renderBindings(),
         ] }),
 
         jsx('div', { className: 'cs-warn', children: t('panel.warnings.writeBack') }),
@@ -1543,8 +1573,9 @@ window.__ModuleLoader__.load({
       'panel.refreshBindingsHint': 'Compare both sides of every binding now and update which side is newer. Status only — never syncs.',
       'panel.autoRefreshOff': 'never',
       'panel.autoRefreshHours': '{hours}h',
+      'panel.autoRefreshMinutes': '{minutes} min',
       'panel.bindingRefresh': 'Refresh every',
-      'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. Status only: it never syncs — syncing happens only when you press Sync now. 0 turns the periodic refresh off.',
+      'panel.bindingRefreshHint': 'How often both sides of each binding are compared to refresh which side is newer. Status only: it never syncs — syncing happens only when you press Sync now.',
       'panel.cacheAge': 'machine list scanned {when}',
       'panel.cacheStale': 'machine list may be out of date — scanning again',
       'panel.cacheRestored': 'machine list restored from disk',
@@ -1555,13 +1586,13 @@ window.__ModuleLoader__.load({
       'panel.externalColumn': 'External sessions',
       'panel.import': '← Import into DSH',
       'panel.export': 'Export to machine →',
-      'panel.bidirectional': 'Each side catches up ⇄',
+      'panel.newerPair': 'Newer overwrites older',
       'panel.autoPair': 'Two-way incremental ⇄',
       'panel.arrowsHint': 'The arrow points at where the text goes: ← into the selected DSH session, → out to the selected machine file.',
       'panel.pairScope': 'Create a binding from the two selections',
       'panel.importHint': 'Append the machine session into the selected DSH session. Nothing is written to the machine.',
       'panel.exportHint': 'Append the DSH session into the selected machine file. Nothing is written to DSH.',
-      'panel.bothHint': 'Write both ways every time: each side receives what the other has and it does not. Safe to repeat.',
+      'panel.newerHint': 'Compare both sides and write only from the newer side into the older one. Does nothing when they are already in step.',
       'panel.autoPairHint': 'Compare both sides, then incrementally append whatever each side is missing. Does nothing when they are already in step.',
       'panel.multiBound': 'Bound to more than one session — this merges conversations',
       'panel.selectAll': 'All',
@@ -1579,7 +1610,7 @@ window.__ModuleLoader__.load({
       'panel.dirAuto': 'Two-way incremental (auto)',
       'panel.dirIn': 'Import into DSH only',
       'panel.dirOut': 'Export to machine only',
-      'panel.dirBoth': 'Each side catches up',
+      'panel.dirNewer': 'Newer overwrites older',
       'panel.syncNow': 'Sync now',
       'panel.checkedHint': 'Only checked bindings sync',
       'panel.newerExternal': 'machine',
@@ -1676,8 +1707,9 @@ window.__ModuleLoader__.load({
       'panel.refreshBindingsHint': '立刻比较所有绑定的两端并更新“哪边更新”。只刷新状态，不会同步。',
       'panel.autoRefreshOff': '不自动',
       'panel.autoRefreshHours': '{hours} 小时',
+      'panel.autoRefreshMinutes': '{minutes} 分钟',
       'panel.bindingRefresh': '刷新间隔',
-      'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。0 表示关闭定时刷新。',
+      'panel.bindingRefreshHint': '多久比较一次绑定两端、刷新“哪边更新”的状态。这里只刷新状态，不会自动同步；同步只在你手动点击“立即同步”时发生。',
       'panel.cacheAge': '机器列表扫描于 {when}',
       'panel.cacheStale': '机器列表可能已过期 —— 正在重新扫描',
       'panel.cacheRestored': '机器列表来自磁盘缓存',
@@ -1688,13 +1720,13 @@ window.__ModuleLoader__.load({
       'panel.externalColumn': '外部会话',
       'panel.import': '← 导入到 DSH',
       'panel.export': '导出到机器 →',
-      'panel.bidirectional': '两边互相补齐 ⇄',
+      'panel.newerPair': '用较新的覆盖较旧的',
       'panel.autoPair': '双向增量 ⇄',
       'panel.arrowsHint': '箭头指向文字的去处：← 写入选中的 DSH 会话，→ 写入选中的机器文件。',
       'panel.pairScope': '用左右两个选择建立绑定',
       'panel.importHint': '把机器上的会话追加进选中的 DSH 会话。不会改动机器上的文件。',
       'panel.exportHint': '把 DSH 会话追加进选中的机器文件。不会改动 DSH。',
-      'panel.bothHint': '两个方向都写：各自补齐对方有、自己没有的内容。重复执行不会重复追加。',
+      'panel.newerHint': '先比较两端，只把较新一侧的变更写到较旧一侧；两侧一致时什么都不做。',
       'panel.autoPairHint': '先比对两侧，再把各自缺少的内容增量追加过去。两侧一致时什么都不做。',
       'panel.multiBound': '绑定了多个会话——相当于合并对话',
       'panel.selectAll': '全选',
@@ -1712,7 +1744,7 @@ window.__ModuleLoader__.load({
       'panel.dirAuto': '双向增量（自动）',
       'panel.dirIn': '只导入到 DSH',
       'panel.dirOut': '只导出到机器',
-      'panel.dirBoth': '两边互相补齐',
+      'panel.dirNewer': '用较新的覆盖较旧的',
       'panel.syncNow': '立即同步',
       'panel.checkedHint': '只有勾选的绑定才会同步',
       'panel.newerExternal': '机器',

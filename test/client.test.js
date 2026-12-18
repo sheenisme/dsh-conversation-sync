@@ -145,7 +145,7 @@ test('client: four actions, four buttons, no intermediate apply step', async () 
   // press Bind" indirection, because a click should do what its label says.
   assert.match(source, /onClick: \(\) => void pair\('in'\)/)
   assert.match(source, /onClick: \(\) => void pair\('out'\)/)
-  assert.match(source, /onClick: \(\) => void pair\('both'\)/)
+  assert.match(source, /onClick: \(\) => void pair\('newer'\)/)
   assert.match(source, /onClick: \(\) => void pair\('auto'\)/)
   assert.doesNotMatch(source, /bothMode/)
   assert.doesNotMatch(source, /cs-segBtn/)
@@ -239,7 +239,7 @@ test('client: a row shows a human title and opens a preview on hover', async () 
 test('client: the four buttons each perform their own pairing', async () => {
   // No "pick a mode, then press Bind" indirection: the label says what the
   // click does.
-  for (const direction of ['in', 'out', 'both', 'auto']) {
+  for (const direction of ['in', 'out', 'newer', 'auto']) {
     assert.match(source, new RegExp(`onClick: \\(\\) => void pair\\('${direction}'\\)`))
   }
 })
@@ -324,7 +324,7 @@ test('client: binding refresh is its own control, independent of the machine sca
   assert.doesNotMatch(clientSource, /autoSync: false/)
 })
 
-test('client: session refresh sits above the trees, binding refresh below the table, each with its own button', async () => {
+test('client: session refresh sits above the trees, binding refresh at the top of the bindings area, each with its own button', async () => {
   const { dictionaries, source: clientSource } = await loadClient()
   const dict = dictionaries['conversation-sync']
   for (const locale of ['en', 'zh']) {
@@ -339,14 +339,17 @@ test('client: session refresh sits above the trees, binding refresh below the ta
   // call the host's status-only refresh RPC. Neither button calls the other.
   assert.match(clientSource, /const refreshSessions = async \(\) => \{[\s\S]*?rpc\('machines', \{ refresh: true \}\)[\s\S]*?rpc\('sessions', \{ force: true, wait: false \}\)/)
   assert.match(clientSource, /const refreshBindings = async \(\) => \{[\s\S]*?rpc\('refreshBindings'\)/)
-  // Layout order: session refresh bar is above the two trees; binding refresh
-  // strip is below the bindings table.
+  // Layout order: session refresh bar is above the two trees; the binding
+  // refresh strip is the first thing in the bindings area, above the table.
   const sessionBar = clientSource.indexOf("className: 'cs-refreshBar'")
   const trees = clientSource.indexOf("className: 'cs-trees'")
+  const bindingTop = clientSource.indexOf("className: 'cs-bindingRefresh'")
   const bindingsTable = clientSource.indexOf('renderBindings(),')
-  const bindingFoot = clientSource.indexOf("className: 'cs-paneFoot'")
   assert.ok(sessionBar > 0 && sessionBar < trees, 'the session refresh bar must sit above the trees')
-  assert.ok(bindingsTable > 0 && bindingFoot > bindingsTable, 'the binding refresh strip must sit below the bindings table')
+  assert.ok(bindingTop > 0 && bindingTop < bindingsTable, 'the binding refresh strip must sit at the top of the bindings area')
+  assert.doesNotMatch(clientSource, /cs-paneFoot/, 'the old bottom refresh strip must be gone')
+  // Exactly the five intervals the user asked for: 10m, 30m, 1h, 3h, 6h.
+  assert.match(clientSource, /BINDING_REFRESH_OPTIONS_MINUTES = \[10, 30, 60, 180, 360\]/)
   // Each button has its own in-flight flag, so one refresh never disables the other.
   assert.match(clientSource, /refreshingSessions/)
   assert.match(clientSource, /refreshingBindings/)
@@ -367,4 +370,23 @@ test('client: running operations are shown in the header, finished ones in at mo
   assert.match(clientSource, /panel\.progress\.status/)
   assert.match(clientSource, /entry\.progress/)
   assert.match(clientSource, /logEntries\.length >= 5/)
+})
+
+
+test('client: the direction options are auto, newer-wins, in and out; newer-wins has its own button and copy', async () => {
+  const { source: clientSource, dictionaries } = await loadClient()
+  const dict = dictionaries['conversation-sync']
+  for (const locale of ['en', 'zh']) {
+    for (const key of ['panel.dirNewer', 'panel.newerPair', 'panel.newerHint']) {
+      assert.ok(dict[locale][key], `${locale} needs ${key}`)
+    }
+  }
+  assert.ok(!('panel.dirBoth' in dict.en), 'the duplicate "each side catches up" option is gone from the UI')
+  assert.ok(!('panel.bidirectional' in dict.en), 'the duplicate pairing button label is gone')
+  assert.match(clientSource, /jsx\('option', \{ value: 'auto', children: t\('panel\.dirAuto'\) \}\)/)
+  assert.match(clientSource, /jsx\('option', \{ value: 'newer', children: t\('panel\.dirNewer'\) \}\)/)
+  assert.match(clientSource, /onClick: \(\) => void pair\('newer'\)/)
+  // A legacy stored binding ('both') is shown as auto, the mode that now
+  // performs the same two-way incremental sync.
+  assert.match(clientSource, /binding\.direction === 'both' \? 'auto' : binding\.direction/)
 })
