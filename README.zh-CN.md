@@ -114,9 +114,9 @@ npm test        # 单元测试，node:test，不需要网络也不需要 DSH
 ```
 
 402 个单元测试覆盖纯模块；CI 另外会把打包后的插件装进六个真实 DSH 版本——最新三个
-稳定版与最新三个开发版——并通过十八个场景驱动真实的 RPC 接口，其中包括 Codex CLI、
-Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code 的双向多轮续聊，以及加密的
-TRAE IDE 数据库的扫描、导入与离线导出。每个 CI 任务证明了什么、如何在本地跑测试环境，见
+稳定版与最新三个开发版——并通过十九个场景驱动真实的 RPC 接口，其中包括 Codex CLI、
+Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code 的三轮双向续聊，TRAE IDE
+（加密数据库）的三轮双向续聊，以及加密 TRAE IDE 数据库的扫描、导入与离线导出。每个 CI 任务证明了什么、如何在本地跑测试环境，见
 [docs/TECHNICAL.zh-CN.md](docs/TECHNICAL.zh-CN.md#testing)。
 
 ## 许可证

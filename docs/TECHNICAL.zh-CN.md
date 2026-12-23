@@ -281,7 +281,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | `harness.mjs` | 共享的 profile 引导、健康行等待、激活检查与 auth-cookie 握手 |
 | `boot-check.mjs` | 「这个 DSH 版本是否支持插件」：安装、启动、导入、回读 |
 | `recent-versions.mjs` | 从 npm 解析 CI 矩阵：最新 3 个稳定通道（正式版/rc）与 3 个开发通道（alpha/beta）DSH 版本，跳过已知损坏版本，并读取每个版本要求的 Node 版本 |
-| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`scan`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`、`continuation`、`traeide`——在真实 RPC 接口上走完用户旅程 |
+| `scenario.mjs` | `import`、`export`、`native`、`formats`、`failure`、`empty`、`reimport`、`codex`、`panel`、`scan`、`direction`、`keys`、`ssh`、`safety`、`placements`、`bindings`、`continuation`、`traeide`、`traeideRounds`——在真实 RPC 接口上走完用户旅程 |
 
 `.github/workflows/ci.yml` 运行三个 job：
 
@@ -289,7 +289,7 @@ keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e7011
 | --- | --- |
 | `unit` | 纯模块行为正常，覆盖最旧的支持版本 Node (24.9.0) 和最新的 24.x |
 | `compatibility` | 插件在**最新 3 个稳定版 + 3 个开发版 DSH 版本**上都能激活并导入对话 |
-| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，Codex CLI / Claude Code / Antigravity / WorkBuddy / TRAE / Kimi Code 的多轮双向续聊，以及加密 TRAE IDE 数据库的扫描、导入与离线导出 |
+| `functional` | 在全部六个版本（3 稳定 + 3 开发）上走用户旅程：导入、导出、全部支持的格式、失败报告、不重复重新导入、显式同步方向被遵守、SSH 密钥解析顺序、通过 SSH 传输层完成一次完整的发现与导入，Codex CLI / Claude Code / Antigravity / WorkBuddy / TRAE / Kimi Code 的多轮双向续聊，加密 TRAE IDE 数据库的三轮双向续聊，以及该数据库的扫描、导入与离线导出 |
 
 只有 `boot-check` 退出 0，一个版本才算受支持，这要求既没有 bundle 激活失败，也确实有
 对话落进了 DSH 会话。版本列表在运行时由 `scripts/ci/recent-versions.mjs` 解析，而不是
@@ -354,10 +354,17 @@ URL 告终——第一次打 tag 的发布正是如此。
 DSH 会话导出到第二个 TRAE IDE 会话，断言扫描到的消息数增长，并且重新导入该 TRAE 会话能
 读到追加的轮次。CI 中无 TRAE 进程运行，所以本机的 `-wal`/`-shm` 离线守卫满足。
 
-`continuation` 场景对 **Codex CLI、Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code** 各跑两轮双向续聊：每轮先向
+`traeideRounds` 场景是 TRAE IDE 版本的 `continuation`：先用与插件导出相同的原生行形状
+（history_v2 + agent_run + 完整 finish，进程守卫用 stub）直接向加密夹具库写入一轮 TRAE
+侧后续，再同步进 DSH；接着通过一个小 Claude 转录让 DSH 增长，再同步回 TRAE。共三轮，
+每轮断言恰好导入/导出一对用户+助手消息、文本只出现一次、DSH 回显不会绕回、每导出
+一对 TRAE IDE 行的计数恰好 +2，并验证重复同步是空操作。
+
+`continuation` 场景对 **Codex CLI、Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code** 各跑三轮双向续聊：每轮先向
 外部工具的原生转录追加一次后续问答并同步进 DSH；随后一次重复同步必须是空操作；再让 DSH
 自己增长（把另一份转录导入同一个 DSH 会话，效果等同于用户在 DSH 里继续提问），主绑定必须
 把这一轮以该工具自己的原生格式恰好导出一次，并且不会把刚导出的内容当作回显再导入。
+三轮里还会断言每次后续导入/导出恰好一对用户+助手（2 条记录），问题和回答在工具的原生规范行中各只出现一次。
 这个场景暴露了一个真实的比较 bug：DSH 建会话时写入的元数据事件带的是当前墙钟时间，而导入
 的后续问答带的是原转录里更早的时间戳，于是日志明明增长了，“最新事件时间”却没变。
 `state.dshEventCountAtSync` 记录上次同步时日志的事件数，`compareSides()` 把事件数变化

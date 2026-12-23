@@ -280,6 +280,11 @@ jobs:
           node scripts/ci/scenario.mjs --scenario traeide \
             --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
             --home "$RUNNER_TEMP/home-traeide" --port 5418 --fixtures "$PWD/test/fixtures"
+      - name: Scenario "traeideRounds" (TRAE IDE bidirectional continuation over three rounds)
+        run: |
+          node scripts/ci/scenario.mjs --scenario traeideRounds \
+            --dsh "$(cat /tmp/dsh-bin.txt)" --tarball "$(ls dsh-conversation-sync-*.tgz)" \
+            --home "$RUNNER_TEMP/home-traeide-rounds" --port 5419 --fixtures "$PWD/test/fixtures"
       - name: Upload harness logs on failure
         if: failure()
         uses: actions/upload-artifact@v4

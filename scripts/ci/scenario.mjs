@@ -25,6 +25,7 @@
  *   bindings  manual sync, hourly status-only refresh, checkbox gates syncing, auto is two-way incremental
  *   continuation  repeated follow-ups import on Codex, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code
  *   traeide   TRAE IDE (international + China) encrypted database is scanned, imported and exported offline
+ *   traeideRounds  TRAE IDE bidirectional continuation over three rounds
  *   codex     the export shape the Codex plugin reads, and its round trip
  *   panel     the panel paints from cache and never waits for a slow machine
  *   scan      SSH hosts are not scanned until their switch is ticked
@@ -450,6 +451,11 @@ const scenarios = {
       // TRAE IDE keeps its conversations in an encrypted SQLite database under
       // the app's data directory. Drop the encrypted fixture where the scan
       // looks for the China IDE build, before the harness boots.
+      const db = path.join(args.home, '.config', 'Trae CN', 'ModularData', 'ai-agent', 'database.db')
+      await fs.mkdir(path.dirname(db), { recursive: true })
+      await fs.copyFile(path.join(args.fixtures, 'trae-ide-cn.db'), db)
+    },
+    async traeideRounds(args) {
       const db = path.join(args.home, '.config', 'Trae CN', 'ModularData', 'ai-agent', 'database.db')
       await fs.mkdir(path.dirname(db), { recursive: true })
       await fs.copyFile(path.join(args.fixtures, 'trae-ide-cn.db'), db)
@@ -1136,7 +1142,7 @@ const scenarios = {
       let previous = await countOf(sessionId)
       assert(previous > 0, `${kind}: the imported DSH session is empty`)
       let rounds = 0
-      for (const round of [1, 2]) {
+      for (const round of [1, 2, 3]) {
         // (a) The external tool continues: append two native rows.
         const extra = followUps[kind](round, label, nextStep)
         await fs.appendFile(target, extra)
@@ -1145,7 +1151,7 @@ const scenarios = {
         const result = synced.results?.[0] ?? synced
         assert(!result.error, `${kind}: external follow-up ${round} sync failed: ${JSON.stringify(result)}`)
         assert(result.direction === 'both', `${kind}: auto follow-up did not run both legs: ${JSON.stringify(result)}`)
-        assert((result.imported ?? 0) > 0, `${kind}: follow-up ${round} imported nothing: ${JSON.stringify(result)}`)
+        assert((result.imported ?? 0) === 2, `${kind}: follow-up ${round} should import exactly one user+assistant pair: ${JSON.stringify(result)}`)
         const afterImport = await countOf(sessionId)
         assert(afterImport > previous, `${kind}: DSH did not grow after follow-up ${round} (${previous} -> ${afterImport})`)
 
@@ -1181,8 +1187,8 @@ const scenarios = {
         assert(!exportResult.error, `${kind}: DSH follow-up ${round} export failed: ${JSON.stringify(exportResult)}`)
         assert(exportResult.direction === 'both',
           `${kind}: auto did not run both legs after DSH grew: ${JSON.stringify(exportResult)}`)
-        assert((exportResult.written ?? 0) > 0,
-          `${kind}: DSH follow-up ${round} wrote nothing to ${kind}: ${JSON.stringify(exportResult)}`)
+        assert((exportResult.written ?? 0) === 2,
+          `${kind}: DSH follow-up ${round} should write exactly one user+assistant pair to ${kind}: ${JSON.stringify(exportResult)}`)
         const afterExport = await fs.readFile(target, 'utf8')
         assert(afterExport.length > beforeExport.length, `${kind}: the external file did not grow after exporting DSH's follow-up`)
         const needle = `DSH follow-up ${kind} question ${round}`
@@ -1190,6 +1196,10 @@ const scenarios = {
           `${kind}: DSH follow-up ${round} appears ${canonicalCount(afterExport, kind, needle)} time(s) in the external file`)
         assert(canonicalCount(afterExport, kind, `${label} question ${round}`) === 1,
           `${kind}: external follow-up ${round} appears ${canonicalCount(afterExport, kind, `${label} question ${round}`)} time(s) in the external file`)
+        assert(canonicalCount(afterExport, kind, `DSH follow-up ${kind} answer ${round}`) === 1,
+          `${kind}: DSH follow-up ${round} answer appears ${canonicalCount(afterExport, kind, `DSH follow-up ${kind} answer ${round}`)} time(s) in the external file`)
+        assert(canonicalCount(afterExport, kind, `${label} answer ${round}`) === 1,
+          `${kind}: external follow-up ${round} answer appears ${canonicalCount(afterExport, kind, `${label} answer ${round}`)} time(s) in the external file`)
         const afterExportCount = await countOf(sessionId)
         assert(afterExportCount === afterGrow,
           `${kind}: exporting DSH's own follow-up changed the DSH message count (${afterGrow} -> ${afterExportCount})`)
@@ -1200,6 +1210,151 @@ const scenarios = {
       log(`${kind} continuation ok: ${rounds} round(s) in both directions, DSH now ${previous} message(s)`)
     }
     return summary
+  },
+
+  /**
+   * TRAE IDE bidirectional continuation, three rounds on the real sync engine.
+   *
+   * TRAE IDE is a SQLCipher database, not a JSONL file: each "external tool
+   * follow-up" is written with the same native-shape writer (history_v2 +
+   * agent_run + complete finish plan item) the plugin uses for export, exactly
+   * as the IDE would write a turn while stopped. Each round then:
+   *   a) syncs that TRAE-side turn into DSH (auto, exactly 2 records);
+   *   b) verifies a repeat sync is a no-op;
+   *   c) grows DSH with a user+assistant follow-up (imported through a tiny
+   *      Claude transcript into the same DSH session, like a user typing);
+   *   d) syncs DSH's turn back into the TRAE database (auto/both, exactly 2
+   *      written), checks the text appears once, the assistant reply is
+   *      readable from history_v2, and the DSH echo did not loop back;
+   *   e) rescans and checks the TRAE IDE row count grew by exactly 2.
+   */
+  async traeideRounds(args, rpc) {
+    const { appendTraeIdeTurns, readTraeMessagesFromSnapshot } = await import('../../lib/trae-ide.js')
+    const { LocalTransport } = await import('../../lib/transports.js')
+    const dbPath = path.join(args.home, '.config', 'Trae CN', 'ModularData', 'ai-agent', 'database.db')
+    const countDsh = async id => {
+      const listing = await rpc({ action: 'sessions', force: true })
+      return (listing.dsh ?? []).find(item => item.id === id)?.count ?? 0
+    }
+    const listing = await rpc({ action: 'sessions', force: true })
+    const rows = (listing.external?.local ?? []).filter(session => session.kind === 'traeIde')
+    assert(rows.length === 2, `TRAE IDE rounds: expected 2 fixture sessions, got ${rows.length}`)
+    const target = rows.find(row => row.title === 'Fix the build')
+    assert(target && target.id === 's1' && target.count === 4,
+      `TRAE IDE rounds: unexpected target row: ${JSON.stringify(target)}`)
+    assert(target.path === target.id && target.dbPath === dbPath,
+      `TRAE IDE rounds: row identity must be the session id with dbPath as the store: ${JSON.stringify(target)}`)
+
+    const paired = await rpc({
+      action: 'pair',
+      binding: {
+        machineId: 'local', externalPath: target.path, externalSessionId: target.id,
+        dbPath: target.dbPath, kind: 'traeIde', direction: 'auto', dshSessionIds: [],
+      },
+    })
+    const first = paired.result ?? paired
+    assert(!first.error, `TRAE IDE rounds: first auto sync failed: ${JSON.stringify(first)}`)
+    const binding = paired.binding ?? first.binding
+    const bindingId = binding?.id
+    const dshId = binding?.dshSessionIds?.[0]
+    assert(bindingId && dshId, `TRAE IDE rounds: pair returned no binding/session: ${JSON.stringify(paired)}`)
+    let dshCount = await countDsh(dshId)
+    assert(dshCount > 0, 'TRAE IDE rounds: the imported DSH session is empty')
+    let traeCount = target.count
+    let rounds = 0
+
+    for (const round of [1, 2, 3]) {
+      // (a) TRAE IDE continues: write a native-shaped turn into the encrypted store.
+      const appended = await appendTraeIdeTurns({
+        transport: new LocalTransport(), dbPath, sessionId: target.id,
+        turns: [{
+          userText: `TRAE IDE follow-up round ${round} question`,
+          assistantText: `TRAE IDE follow-up round ${round} answer`,
+          assistantReasoning: `TRAE IDE follow-up round ${round} thinking`,
+          time: Date.now() + round * 1000,
+        }],
+        backupDir: path.join(args.home, 'traeide-rounds-backups'),
+        isRunning: async () => false,
+      })
+      assert(appended.appendedTurns === 1 && appended.addedMessageIds.length === 2,
+        `TRAE IDE rounds: native append failed: ${JSON.stringify(appended)}`)
+      traeCount += 2
+
+      // (b) auto sync: import that turn into DSH, exactly one pair.
+      const imported = await rpc({ action: 'sync', id: bindingId })
+      const importedResult = imported.results?.[0] ?? imported
+      assert(!importedResult.error, `TRAE IDE rounds: TRAE follow-up ${round} sync failed: ${JSON.stringify(importedResult)}`)
+      assert(importedResult.direction === 'both', `TRAE IDE rounds: auto follow-up did not run both legs: ${JSON.stringify(importedResult)}`)
+      assert((importedResult.imported ?? 0) === 2,
+        `TRAE IDE rounds: TRAE follow-up ${round} should import exactly 2 records: ${JSON.stringify(importedResult)}`)
+      const afterImport = await countDsh(dshId)
+      assert(afterImport > dshCount, `TRAE IDE rounds: DSH did not grow after TRAE follow-up ${round}`)
+
+      // (c) nothing changed: auto must be a no-op.
+      const noop = await rpc({ action: 'sync', id: bindingId })
+      const noopResult = noop.results?.[0] ?? noop
+      assert(!noopResult.error && noopResult.direction === 'none' && noopResult.skipped,
+        `TRAE IDE rounds: repeat sync was not a no-op after TRAE follow-up ${round}: ${JSON.stringify(noopResult)}`)
+
+      // (d) DSH continues: import a tiny Claude transcript into the same DSH session.
+      const growPath = path.join(args.home, `traeide-dsh-grow-${round}.jsonl`)
+      await fs.writeFile(growPath, [
+        JSON.stringify({ type: 'user', uuid: `traeide-dsh-u-${round}`, sessionId: 'c0000000-0000-4000-8000-000000000001', timestamp: new Date(Date.UTC(2026, 0, 3, 4, round * 10)).toISOString(), message: { role: 'user', content: `DSH follow-up round ${round} question` } }),
+        JSON.stringify({ type: 'assistant', uuid: `traeide-dsh-a-${round}`, sessionId: 'c0000000-0000-4000-8000-000000000001', timestamp: new Date(Date.UTC(2026, 0, 3, 4, round * 10 + 1)).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: `DSH follow-up round ${round} answer` }] } }),
+      ].join('\n') + '\n')
+      const grown = await rpc({
+        action: 'pair',
+        binding: { machineId: 'local', externalPath: growPath, kind: 'claude', direction: 'in', dshSessionIds: [dshId] },
+      })
+      const grownResult = grown.result ?? grown
+      assert(!grownResult.error && (grownResult.imported ?? 0) > 0,
+        `TRAE IDE rounds: growing DSH for round ${round} failed: ${JSON.stringify(grownResult)}`)
+      const afterGrow = await countDsh(dshId)
+      assert(afterGrow > afterImport, `TRAE IDE rounds: DSH did not grow after its own follow-up ${round}`)
+
+      // (e) auto sync: export DSH's turn into the TRAE IDE database, no echo loop.
+      const exported = await rpc({ action: 'sync', id: bindingId })
+      const exportResult = exported.results?.[0] ?? exported
+      assert(!exportResult.error, `TRAE IDE rounds: DSH follow-up ${round} export failed: ${JSON.stringify(exportResult)}`)
+      assert(exportResult.direction === 'both', `TRAE IDE rounds: auto did not run both legs after DSH grew: ${JSON.stringify(exportResult)}`)
+      assert((exportResult.written ?? 0) === 2,
+        `TRAE IDE rounds: DSH follow-up ${round} should write exactly one pair: ${JSON.stringify(exportResult)}`)
+      traeCount += 2 // the exported DSH pair is two new TRAE chat_message rows
+      const afterExport = await countDsh(dshId)
+      assert(afterExport === afterGrow, `TRAE IDE rounds: exporting the DSH follow-up echoed back (${afterGrow} -> ${afterExport})`)
+
+      // The written database must contain each text once, and the assistant
+      // reply must be readable through the history_v2 + finish-shaped reader.
+      const bytes = await fs.readFile(dbPath)
+      const messages = await readTraeMessagesFromSnapshot({ dbBuffer: bytes, sessionId: target.id, fromSeq: 0 })
+      const texts = messages.records.map(record => record.text).filter(Boolean)
+      for (const needle of [
+        `TRAE IDE follow-up round ${round} question`,
+        `TRAE IDE follow-up round ${round} answer`,
+        `DSH follow-up round ${round} question`,
+        `DSH follow-up round ${round} answer`,
+      ]) {
+        assert(texts.filter(text => text === needle).length === 1,
+          `TRAE IDE rounds: "${needle}" appears ${texts.filter(text => text === needle).length} time(s) in TRAE`)
+      }
+      assert(texts.includes(`DSH follow-up round ${round} answer`), 'TRAE IDE rounds: exported DSH assistant answer is missing')
+      assert(messages.records.some(record => record.role === 'assistant' && record.text === `DSH follow-up round ${round} answer` && String(record.reasoning ?? '').length >= 0),
+        'TRAE IDE rounds: exported DSH answer is not readable as an assistant message')
+
+      // Rescan the database as the panel would: the row count grew by exactly 2.
+      const listingNow = await rpc({ action: 'sessions', force: true })
+      const shown = (listingNow.external?.local ?? []).find(session => session.kind === 'traeIde' && session.id === target.id)
+      assert(shown && shown.count === traeCount,
+        `TRAE IDE rounds: rescan count mismatch after round ${round}: expected ${traeCount}, got ${JSON.stringify(shown?.count)}`)
+      const noop2 = await rpc({ action: 'sync', id: bindingId })
+      const noop2Result = noop2.results?.[0] ?? noop2
+      assert(!noop2Result.error && noop2Result.direction === 'none' && noop2Result.skipped,
+        `TRAE IDE rounds: repeat sync after export ${round} was not a no-op: ${JSON.stringify(noop2Result)}`)
+      dshCount = afterExport
+      rounds += 1
+    }
+    log(`traeide rounds ok: ${rounds} round(s) in both directions, TRAE DB now ${traeCount} message(s), DSH ${dshCount} message(s)`)
+    return { rounds, traeMessages: traeCount, dshMessages: dshCount }
   },
 
   /**

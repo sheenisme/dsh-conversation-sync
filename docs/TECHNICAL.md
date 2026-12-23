@@ -362,7 +362,7 @@ that unit fixtures cannot:
 | `harness.mjs` | shared profile bootstrap, health-line wait, activation check and auth-cookie handshake |
 | `boot-check.mjs` | "does this DSH version support the plugin": install, boot, import, read back |
 | `recent-versions.mjs` | resolves the CI matrix from npm: the 3 newest stable (final/rc) and 3 newest dev (alpha/beta) DSH releases, skipping known-broken ones and reading each release's Node requirement |
-| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings`, `continuation`, `traeide` — the user journey over the real RPC surface |
+| `scenario.mjs` | `import`, `export`, `native`, `formats`, `failure`, `empty`, `reimport`, `codex`, `panel`, `scan`, `direction`, `keys`, `ssh`, `safety`, `placements`, `bindings`, `continuation`, `traeide`, `traeideRounds` — the user journey over the real RPC surface |
 
 `.github/workflows/ci.yml` runs three jobs:
 
@@ -370,7 +370,7 @@ that unit fixtures cannot:
 | --- | --- |
 | `unit` | the pure modules behave, on the oldest supported Node (24.9.0) and the latest 24.x |
 | `compatibility` | the plugin activates and imports a conversation on the **3 newest stable + 3 newest dev DSH releases** |
-| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning, importing and offline-exporting an encrypted TRAE IDE database |
+| `functional` | the user journey on all six releases (3 stable + 3 dev): import, export, all supported tool formats, failure reporting, no duplicate re-import, that an explicit sync direction is honoured, the SSH key resolution order, a full discover-and-import over the SSH transport, multi-round bidirectional continuation on Codex CLI, Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, a three-round bidirectional continuation on the encrypted TRAE IDE database, and scanning, importing and offline-exporting it |
 
 A version counts as supported only when `boot-check` exits 0, which requires both
 that no bundle failed to activate and that a conversation really landed in a DSH
@@ -454,13 +454,24 @@ fixture) into the second TRAE IDE session: the scan count must grow and a
 re-import of that TRAE session must contain the appended turns. The offline
 guard (`-wal`/`-shm` locally) is satisfied because no TRAE process runs in CI.
 
+The `traeideRounds` scenario is the TRAE IDE counterpart of `continuation`:
+it writes a native-shaped turn directly into the encrypted fixture database
+(using the same history_v2 + agent_run + finish-shape writer the plugin uses,
+with the process guard stubbed), syncs it into DSH, then grows DSH through a
+small Claude transcript and syncs it back. Three rounds run; each asserts
+exactly one user+assistant pair imported and exported, the text appears once,
+the DSH echo does not loop back, the TRAE IDE row count grows by exactly 2 for
+each exported pair, and a repeat sync is a no-op.
+
 The `continuation` scenario drives repeated follow-ups on **Codex CLI, Claude
 Code, Antigravity, WorkBuddy, TRAE and Kimi Code** in both directions. Each round appends a native
 follow-up to the external tool's transcript and syncs it into DSH; then a repeat
 sync must be a no-op; then DSH itself grows (through another transcript imported
 into the same session, exactly what a user's own turn does to the log) and the
 primary binding must export that turn in the tool's own native shape exactly
-once without importing an echo. Two rounds run per tool. This scenario exposed a
+once without importing an echo. It runs three rounds per tool and asserts each
+follow-up imports/exports exactly one user+assistant pair (2 records) and the
+question and answer appear once in the tool's canonical rows. This scenario exposed a
 real comparison bug: DSH seeds a session with metadata events stamped at
 wall-clock time, while an imported follow-up carries the transcript's own older
 timestamp, so the newest event time does not move even though the log grew.

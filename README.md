@@ -142,10 +142,11 @@ npm test        # unit tests, node:test, no network and no DSH needed
 
 402 unit tests cover the pure modules; CI additionally installs the packed plugin
 into six real DSH releases — the three newest stable releases and the three
-newest dev releases — and drives the actual RPC surface through eighteen
-scenarios, including multi-round bidirectional continuation on Codex CLI,
-Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, and scanning, importing
-and offline-exporting the encrypted TRAE IDE database.
+newest dev releases — and drives the actual RPC surface through nineteen
+scenarios, including three-round bidirectional continuation on Codex CLI,
+Claude Code, Antigravity, WorkBuddy, TRAE and Kimi Code, a three-round TRAE IDE
+(encrypted database) continuation, and scanning, importing and offline-exporting
+the TRAE IDE database.
 See [docs/TECHNICAL.md](docs/TECHNICAL.md#testing)
 for what each CI job proves and how to run the harness locally.
 
