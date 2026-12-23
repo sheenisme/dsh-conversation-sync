@@ -4,6 +4,29 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.7 — 2026-12-23
+
+Test-and-CI release; no runtime code changed since 1.2.6.
+
+- **Three-round continuation coverage.** The `continuation` scenario now runs
+  three rounds (was two) for Codex CLI, Claude Code, Antigravity, WorkBuddy,
+  TRAE CLI and Kimi Code. Every round asserts exactly two imported records and
+  two exported records (one user + assistant pair), and that both question and
+  answer appear once in the tool's canonical rows.
+- **New `traeideRounds` scenario.** TRAE IDE (SQLCipher database) now gets its
+  own three-round bidirectional continuation: native-shaped TRAE-side turns are
+  written into the encrypted fixture database, imported into DSH, then DSH's
+  follow-up exports back with the same history_v2 + agent_run + finish shape.
+  It checks text uniqueness, no DSH echo loop, exact row-count growth (+2 per
+  written pair), rescan counts and repeat-sync no-ops.
+- **CI matrix.** DSH `0.3.0-rc.5` is skipped as an upstream broken release: its
+  `@deepseek-ai/dsh-client-ui-workspace@0.3.0-rc.5` npm tarball returns 404, so
+  `npm install` cannot succeed. The matrix falls back to `0.3.0-rc.4 / rc.3 /
+  rc.2` and the next three dev releases.
+- README / TECHNICAL updated (19 scenarios, three rounds, TRAE IDE rounds).
+
+Verified with 402 unit tests and 19 scenarios on six DSH releases (CI green).
+
 ## 1.2.6 — 2026-12-23
 
 - **TRAE IDE: exported assistant replies now render.** The offline export also

@@ -3,6 +3,24 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.2.7 — 2026-12-23
+
+测试与 CI 发布；自 1.2.6 以来没有运行时改动。
+
+- **三轮续聊覆盖。** `continuation` 场景从两轮提高到三轮，覆盖 Codex CLI、Claude Code、
+  Antigravity、WorkBuddy、TRAE CLI、Kimi Code。每轮断言恰好导入 2 条、导出 2 条
+  （一对 user+assistant），且提问和回答在工具的原生规范行中各只出现一次。
+- **新增 `traeideRounds` 场景。** TRAE IDE（SQLCipher 数据库）拥有自己的三轮双向续聊：
+  向加密夹具库写入原生形状的 TRAE 侧轮次，导入 DSH，再把 DSH 后续以同样的
+  history_v2 + agent_run + 完整 finish 形状导出回去。它检查文本唯一性、DSH 回显不会绕回、
+  行计数精确增长（每导出对 +2）、重扫计数与重复同步 no-op。
+- **CI 矩阵。** 跳过上游损坏的 DSH `0.3.0-rc.5`：它的
+  `@deepseek-ai/dsh-client-ui-workspace@0.3.0-rc.5` npm tarball 返回 404，`npm install`
+  无法成功。矩阵回退到 `0.3.0-rc.4 / rc.3 / rc.2` 和后续三个 dev 版本。
+- README / TECHNICAL 同步更新（19 个场景、三轮、TRAE IDE 续聊）。
+
+验证：402 个单元测试、六个 DSH 版本上的 19 个场景（CI 全部通过）。
+
 ## 1.2.6 — 2026-12-23
 
 - **TRAE IDE：导出的助手回答现在能正常显示。** 离线导出会同时写入 IDE 读取回复所用的
