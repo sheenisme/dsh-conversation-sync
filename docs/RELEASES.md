@@ -4,6 +4,21 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.5 — 2026-12-23
+
+- **Fixed: "New session on this machine" was offered for tools that cannot create
+  sessions.** Under the TRAE IDE group (and OpenCode / DeepSeek export) the row
+  created a pair whose external path was a `.jsonl` export path, so syncing
+  failed with `TRAE IDE database not found: …/exports/…jsonl` and a rollback
+  message about the missing file. The row is now hidden for those tools, and
+  the host refuses `suggestPath` for them and rejects a TRAE IDE pair that has
+  no existing session selector + database path before any write or backup.
+  Pick an **existing** TRAE IDE session on the right to export DSH turns into
+  it (TRAE IDE cannot create a new IDE conversation from DSH).
+- The `traeide` end-to-end scenario now also asserts both refusals.
+
+Verified with 402 unit tests and 18 end-to-end scenarios on DSH 0.3.0-rc.4.
+
 ## 1.2.4 — 2026-12-18
 
 - **TRAE IDE (international + China) is now a source.** TRAE's IDE stores each

@@ -314,6 +314,10 @@ window.__ModuleLoader__.load({
     // "both sides must be chosen" rule, the left pane offers an explicit
     // new-session target — so there is always something on the left to choose.
     const NEW_LEFT = '__new__'
+    // Same rule as the host's NO_NEW_SESSION_KINDS: these tools cannot start a
+    // conversation from DSH, so hiding the "new session on this machine" row
+    // stops a pair that could only fail (TRAE IDE's database is the IDE's).
+    const NO_NEW_SESSION_KINDS = new Set(['deepseekExport', 'opencode', 'traeIde'])
 
     const format = (template, values) => String(template).replace(/\{(\w+)\}/g, (match, key) => values?.[key] ?? match)
     const titleOf = item => item?.title || item?.name || item?.id || '—'
@@ -1068,6 +1072,7 @@ window.__ModuleLoader__.load({
                     ...kinds.map(({ kind, rows }) => {
                       const kindKey = `k:${machine.id}:${kind}`
                       const kindOpen = openGroups[kindKey] !== false || forceOpen.has(kindKey)
+                      const canCreate = !NO_NEW_SESSION_KINDS.has(kind)
                       return jsx(Group, {
                         open: kindOpen,
                         onToggle: () => toggleGroup(kindKey),
@@ -1078,8 +1083,9 @@ window.__ModuleLoader__.load({
                             // A destination that does not exist yet. It lives
                             // inside this tool group on purpose: sitting here is
                             // what fixes the machine and the tool, so the user
-                            // cannot pick an impossible pair.
-                            (() => {
+                            // cannot pick an impossible pair. Tools that cannot
+                            // create conversations from DSH do not offer it.
+                            canCreate ? (() => {
                               const isNew = right?.__new === true && right.machineId === machine.id && right.kind === kind
                               return jsxs('div', {
                                 className: `cs-item${isNew ? ' sel' : ''}`,
@@ -1092,7 +1098,7 @@ window.__ModuleLoader__.load({
                                   jsx('div', { className: 'cs-itemMeta', children: t('panel.newExternalHint') }),
                                 ] })],
                               }, 'new')
-                            })(),
+                            })() : null,
                             ...rows.map(session => {
                             const selected = right?.machineId === machine.id && right?.path === session.path && right?.kind === kind
                             const boundTo = boundExternal(machine.id, session.path, kind)

@@ -1218,6 +1218,26 @@ const scenarios = {
     assert(fixed.count === 4, `TRAE IDE message count is ${fixed.count}`)
     assert(fixed.path.endsWith('/Trae CN/ModularData/ai-agent/database.db'), `unexpected database path: ${fixed.path}`)
 
+    // A brand-new TRAE IDE session cannot be created from DSH: the panel hides
+    // the "new session on this machine" row and the host rejects the pair
+    // before any sync/rollback (a jsonl export path is never a TRAE database).
+    let refusedSuggest = ''
+    try { await rpc({ action: 'suggestPath', machineId: 'local', kind: 'traeIde' }) } catch (error) { refusedSuggest = String(error?.message ?? error) }
+    assert(/TRAE IDE sessions cannot be created from DSH/.test(refusedSuggest),
+      `suggestPath for traeIde should be refused: ${refusedSuggest}`)
+    let refusedPair = ''
+    try {
+      await rpc({
+        action: 'pair',
+        binding: {
+          machineId: 'local', kind: 'traeIde', direction: 'out', dshSessionIds: [],
+          externalPath: path.join(args.home, '.dsh-conversation-sync', 'exports', 'not-a-trae-session.jsonl'),
+        },
+      })
+    } catch (error) { refusedPair = String(error?.message ?? error) }
+    assert(/TRAE IDE sessions cannot be created from DSH/.test(refusedPair),
+      `pairing a new TRAE IDE session should be refused: ${refusedPair}`)
+
     const paired = await rpc({
       action: 'pair',
       binding: {

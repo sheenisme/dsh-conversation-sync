@@ -3,6 +3,18 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.2.5 — 2026-12-23
+
+- **修复：不能新建会话的工具也显示了「在这台机器上新建会话」。** 在 TRAE IDE 分组
+  （以及 OpenCode / DeepSeek 导出）下点它会生成一条外部路径为 `.jsonl` 导出路径的
+  绑定，同步时报 `TRAE IDE database not found: …/exports/…jsonl`，并附带文件不存在的
+  回滚提示。现在这些工具不再显示该行；宿主端对它们拒绝 `suggestPath`，并在任何写入或
+  备份之前拒绝缺少「已有会话选择器 + 数据库路径」的 TRAE IDE 配对。要向 TRAE IDE 导出
+  DSH 新轮次，请在右侧选择一个**已有的** TRAE IDE 会话（TRAE IDE 不能从 DSH 新建会话）。
+- `traeide` 端到端场景补充了上述两条拒绝的断言。
+
+验证：402 个单元测试、DSH 0.3.0-rc.4 上 18 个端到端场景。
+
 ## 1.2.4 — 2026-12-18
 
 - **TRAE IDE（国际版 + 国内版）成为新来源。** TRAE IDE 把每个会话存在加密的

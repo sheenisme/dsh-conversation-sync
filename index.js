@@ -55,6 +55,10 @@ const KINDS = ['claude', 'codex', 'workbuddy', 'trae', 'traeIde', 'antigravity',
 // OpenCode lives in SQLite; writing into a live database from a plugin is not
 // safe, so it is import-only for now.
 const IMPORT_ONLY_KINDS = new Set(['deepseekExport', 'opencode'])
+// Kinds that cannot start a brand-new external session from DSH: import-only
+// stores (OpenCode, DeepSeek export) and TRAE IDE, whose database is created
+// by the IDE itself — DSH can only append turns to an existing TRAE session.
+const NO_NEW_SESSION_KINDS = new Set(['deepseekExport', 'opencode', 'traeIde'])
 // Configured directions. 'auto' is the two-way incremental default: when either
 // side moved, both legs run as incremental appends. 'newer' ("newer overwrites
 // older") compares the two sides and only propagates from the newer side.
@@ -2269,8 +2273,11 @@ export async function apply(ctx, config = {}) {
         const kind = String(body.kind ?? 'jsonl')
         const machine = machineById(machineId)
         if (!machine) return Response.json({ error: 'unknown machine' }, { status: 404 })
-        if (IMPORT_ONLY_KINDS.has(kind)) {
-          return Response.json({ error: `${kind} sessions cannot be created from DSH; import only` }, { status: 400 })
+        if (NO_NEW_SESSION_KINDS.has(kind)) {
+          const detail = kind === 'traeIde'
+            ? 'TRAE IDE sessions cannot be created from DSH; pick an existing TRAE IDE session from the list'
+            : `${kind} sessions cannot be created from DSH; import only`
+          return Response.json({ error: detail }, { status: 400 })
         }
         let home
         try {
@@ -2326,6 +2333,15 @@ export async function apply(ctx, config = {}) {
         })
         if (binding.direction === 'both') binding.direction = 'auto'
         if (!binding.externalPath) return Response.json({ error: 'an external path is required' }, { status: 400 })
+        // A TRAE IDE row is one session inside a SQLCipher database: the pair
+        // must carry the database path and the TRAE session selector. Reject a
+        // "new external session" row (or a bare .jsonl path) up front instead of
+        // letting the sync discover there is no database there.
+        if (binding.kind === 'traeIde' && (!binding.externalSessionId || !binding.dbPath)) {
+          return Response.json({
+            error: 'TRAE IDE sessions cannot be created from DSH; pick an existing TRAE IDE session from the list',
+          }, { status: 400 })
+        }
         if (!binding.dshSessionIds.length && binding.direction === 'out') {
           return Response.json({ error: 'select a DSH session on the left to export' }, { status: 400 })
         }
