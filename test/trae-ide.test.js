@@ -34,7 +34,9 @@ test('trae-ide: lists sessions with title, project directory, counts and preview
   assert.equal(s1.title, 'Fix the build')
   assert.equal(s1.directory, '/home/u/proj')
   assert.equal(s1.count, 4)
-  assert.equal(s1.dbPath, s1.path, 'path is the database file so stat comparison sees the store')
+  assert.equal(s1.path, s1.id, 'the row identity is the TRAE session id, unique inside one database')
+  assert.match(s1.dbPath, /\/Trae CN\/ModularData\/ai-agent\/database\.db$/)
+  assert.notEqual(rows[0].path, rows[1].path, 'two sessions in one database must not share a path')
   assert.match(s1.preview, /Why does the build fail/)
   assert.equal(s1.importable, true)
   const s2 = rows.find(row => row.id === 's2')
@@ -135,6 +137,13 @@ test('trae-ide: offline export appends turns, keeps a backup and verifies by re-
     assert.match(all.records[5].reasoning, /DSH thought/)
     const rows = await listTraeSessionsFromSnapshot({ dbBuffer: updated, dbPath, stat: { size: updated.length, mtimeMs: 1 } })
     assert.equal(rows.find(row => row.id === 's1').count, 6)
+    // The finish plan item must look like one TRAE itself writes: the IDE does
+    // not render a bare finish item (the first export showed a blank answer).
+    const plainAfter = decryptTraeDatabase(updated).toString('utf8')
+    assert.match(plainAfter, /"agent_id":"solo_agent"/)
+    assert.match(plainAfter, /"agent_status":\{[^}]*"status":"completed"/)
+    assert.match(plainAfter, /"name":"finish","params":\{[^}]*"summary":"DSH follow-up answer"/)
+    assert.match(plainAfter, /"result":\{[^}]*"status":"success"/)
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

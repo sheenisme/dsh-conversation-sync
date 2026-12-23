@@ -3,6 +3,21 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.2.6 — 2026-12-23
+
+- **TRAE IDE：导出的助手回答现在能正常显示。** 离线导出会同时写入 IDE 读取回复所用的
+  `history_v2` 用户输入行与助手（`llm_default`）行，以及 `agent_run` 关联；`finish`
+  plan item 补齐 TRAE 自己的字段（`agent_id`、`agent_status`、已完成的
+  `tool_call_info.result`），`chat_message_task.summary` 列保持与原生行一致。之前只写了
+  裸 finish，导致 TRAE 里用户问题可见但 DSH 的回答为空白。
+- **TRAE IDE 每个会话恢复为独立一行。** 发现阶段改用 TRAE 会话 id 作为行标识
+  （`externalSessionId`/`path`），`dbPath` 指向数据库文件。此前同一库里的所有会话共用
+  同一个 path，导致面板重复渲染、所有行都显示「已绑定」、选择也会串。启动时会把已有的
+  TRAE IDE 绑定迁移为会话 id；预检、备份与校验改用 `dbPath` 定位存储。
+- 已在当前 62 MB TRAE CN 数据库副本（3 个会话）上验证：导入 68 条 → 导出到
+  `Artifact仓库优化建议`（12 → 14 条消息）→ 重扫为 14 → 再导入 14 条。单元测试与
+  `traeide` 场景覆盖了新的 finish 结构和唯一行路径。
+
 ## 1.2.5 — 2026-12-23
 
 - **修复：不能新建会话的工具也显示了「在这台机器上新建会话」。** 在 TRAE IDE 分组

@@ -4,6 +4,26 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.2.6 — 2026-12-23
+
+- **TRAE IDE: exported assistant replies now render.** The offline export also
+  writes the `history_v2` user-input and assistant (`llm_default`) rows plus the
+  `agent_run` linkage the IDE reads replies from, mirrors TRAE's complete
+  `finish` plan item (`agent_id`, `agent_status`, a completed
+  `tool_call_info.result`) and keeps the task `summary` column like native rows.
+  Previously the exported user questions appeared in TRAE but the DSH answers
+  were blank.
+- **Each TRAE IDE session is its own row again.** Discovery now uses the TRAE
+  session id as the row identity (`externalSessionId`/`path`), with `dbPath`
+  naming the database file. Before, every session in one database shared the
+  same path, so the panel duplicated rows, marked all of them as bound and made
+  selection ambiguous. Existing bindings are migrated to the session id at
+  startup; preflight, backup and verify use `dbPath` for the store.
+- Verified on a copy of the current 62 MB TRAE CN database (3 sessions): import
+  68 records, export into the `Artifact仓库优化建议` session (12 → 14 messages),
+  rescan 14 and re-import 14. Unit tests and the `traeide` scenario cover the
+  new finish shape and unique row paths.
+
 ## 1.2.5 — 2026-12-23
 
 - **Fixed: "New session on this machine" was offered for tools that cannot create

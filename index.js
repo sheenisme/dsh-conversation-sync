@@ -926,7 +926,7 @@ export async function apply(ctx, config = {}) {
         if (!binding.dshSessionIds.length) throw new Error(`TRAE IDE session ${sessionId} has no importable messages`)
         if (delta.cursor !== (state.cursor?.offset ?? 0)) state.cursor = { offset: delta.cursor, pending: '' }
         try {
-          const stat = await transport.stat(binding.externalPath)
+          const stat = await transport.stat(dbPath)
           state.externalSize = stat?.size
           state.externalMtimeMs = stat?.mtimeMs
         } catch { /* comparison falls back to time/unknown */ }
@@ -947,7 +947,7 @@ export async function apply(ctx, config = {}) {
       }
       state.cursor = { offset: delta.cursor, pending: '' }
       try {
-        const stat = await transport.stat(binding.externalPath)
+        const stat = await transport.stat(dbPath)
         state.externalSize = stat?.size
         state.externalMtimeMs = stat?.mtimeMs
       } catch { /* comparison falls back to time/unknown */ }
@@ -1021,7 +1021,7 @@ export async function apply(ctx, config = {}) {
     state.outSeqs[sessionId] = Math.max(fromSeq, lastSeq + 1)
     state.traeExportedIds = [...new Set([...(state.traeExportedIds ?? []), ...result.addedMessageIds])]
     try {
-      const stat = await transport.stat(binding.externalPath)
+      const stat = await transport.stat(dbPath)
       state.externalSize = stat?.size
       state.externalMtimeMs = stat?.mtimeMs
     } catch { /* comparison falls back to time/unknown */ }
@@ -1460,12 +1460,17 @@ export async function apply(ctx, config = {}) {
       }
 
       rollback = new SyncRollback({ logger, dshHome: DSH_HOME, sessions: sessionStore })
+      // DB-backed sources (TRAE IDE, OpenCode) keep the real store in `dbPath`;
+      // externalPath is the session selector there, not a file.
+      const externalStorePath = (binding.kind === 'traeIde' || binding.kind === 'opencode')
+        ? (binding.dbPath ?? binding.externalPath)
+        : binding.externalPath
       // BACKUP: the external file and the DSH session directory, both verified
       // readable before the first byte is written.
       snapshot = await rollback.begin({
         bindingId: binding.id,
         direction,
-        externalPath: binding.externalPath,
+        externalPath: externalStorePath,
         backupRoot: BACKUP_ROOT,
         externalTransport: transport,
         dshSessionId: binding.dshSessionIds[0],
@@ -1522,7 +1527,7 @@ export async function apply(ctx, config = {}) {
       await rollback.verify(snapshot, {
         direction,
         transport,
-        externalPath: binding.externalPath,
+        externalPath: externalStorePath,
         expected,
         dshFacade,
         dshSessionId: binding.dshSessionIds[0],
@@ -1927,6 +1932,19 @@ export async function apply(ctx, config = {}) {
     storage = await ctx.storageDomain.open(domain)
     bindingsTable = storage.table('bindings')
     statesTable = storage.table('states')
+    // Earlier TRAE IDE bindings used the database file as externalPath, so every
+    // session in one database shared a path (selection keys and "已绑定" chips
+    // collided in the panel). The external identity is now the TRAE session id,
+    // like OpenCode; migrate old pairs so existing bindings keep matching.
+    try {
+      for (const [, binding] of [...bindingsTable.entries()]) {
+        if (binding?.kind === 'traeIde' && binding.externalSessionId && binding.externalPath !== binding.externalSessionId) {
+          await bindingsTable.put(binding.id, { ...binding, externalPath: binding.externalSessionId })
+        }
+      }
+    } catch (error) {
+      logger.warn?.(`[conversation-sync] TRAE IDE binding migration failed: ${String(error?.message ?? error)}`)
+    }
     await refreshMachines()
     // Sessions imported by versions that made one workspace per machine live
     // under those old directories. Move them into the single sync workspace so

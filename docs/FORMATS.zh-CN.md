@@ -245,10 +245,14 @@ SQLCipher 4 的 SQLite 数据库（AES-256-CBC，4096 字节页，页尾 80 字�
 **TRAE IDE 导出只允许离线进行。** 插件在 TRAE 仍占用数据库时拒绝写入（SSH 上查进程，
 本机查 SQLite 的 `-wal`/`-shm` 边车文件）；写入前把 `database.db` + `-wal` + `-shm` 备份到
 插件备份目录，向 `chat_message` / `chat_message_general` / `chat_message_task` /
-`chat_turn` / `task` 追加原生行，合并 checkpoint 成一个明文 SQLite 镜像，用同一把共享密钥
-重新加密（每页新 IV + HMAC-SHA512），原子替换 `database.db`、删除 `-wal`/`-shm`，最后再解密
-读回追加的轮次后才报告成功。任何一步失败都会恢复备份。只支持向已存在的 TRAE IDE 会话追加
-新轮次；插件不会新建 TRAE 会话。
+`chat_turn` / `task` / `agent_run` / `history_v2` 追加原生行，合并 checkpoint 成一个明文
+SQLite 镜像，用同一把共享密钥重新加密（每页新 IV + HMAC-SHA512），原子替换 `database.db`、
+删除 `-wal`/`-shm`，最后再解密读回追加的轮次后才报告成功。任何一步失败都会恢复备份。
+`history_v2` 的 user-input 与 assistant（`llm_default`）行保存 IDE 读取回复所用的原始消息；
+`finish` plan item 必须仿照 TRAE 自己的结构（`agent_id`、`agent_status`、已完成的
+`tool_call_info.result`）——只写一个裸 finish 时 TRAE 里助手回复会显示为空白。只支持向已存在
+的 TRAE IDE 会话追加新轮次；插件不会新建 TRAE 会话。行的唯一标识是 TRAE 会话 id
+（`externalSessionId`），`dbPath` 指向 SQLite 文件（与 OpenCode 相同）。
 
 ## Antigravity
 

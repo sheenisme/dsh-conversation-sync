@@ -341,12 +341,18 @@ conversations.
 using the database (a running process on SSH, or the SQLite `-wal`/`-shm`
 sidecars locally), backs up `database.db` + `-wal` + `-shm` under its backup
 root, appends native rows to `chat_message` / `chat_message_general` /
-`chat_message_task` / `chat_turn` / `task`, checkpoints into one plaintext
-SQLite image, re-encrypts it with the same shared key (fresh IV + HMAC-SHA512
-per page), atomically replaces `database.db`, removes `-wal`/`-shm`, then
-decrypts and reads the appended turns back before reporting success. On any
-failure the backup is restored. Only existing TRAE IDE sessions can receive new
-turns; the plugin does not create new TRAE sessions.
+`chat_message_task` / `chat_turn` / `task` / `agent_run` / `history_v2`,
+checkpoints into one plaintext SQLite image, re-encrypts it with the same
+shared key (fresh IV + HMAC-SHA512 per page), atomically replaces
+`database.db`, removes `-wal`/`-shm`, then decrypts and reads the appended
+turns back before reporting success. On any failure the backup is restored.
+The `history_v2` user-input and assistant (`llm_default`) rows carry the raw
+messages the IDE reads replies from, and the `finish` plan item mirrors TRAE's
+own shape (`agent_id`, `agent_status`, a completed `tool_call_info.result`); a
+bare finish item showed a blank assistant reply in TRAE. Only existing TRAE IDE
+sessions can receive new turns; the plugin does not create new TRAE sessions.
+The row identity is the TRAE session id (`externalSessionId`); `dbPath` names
+the SQLite file, like OpenCode.
 
 ## Antigravity
 

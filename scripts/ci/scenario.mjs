@@ -1216,7 +1216,9 @@ const scenarios = {
     assert(fixed, `the session title is missing: ${JSON.stringify(rows.map(r => r.title))}`)
     assert(/Why does the build fail/.test(fixed.preview), `preview missing: ${JSON.stringify(fixed.preview)}`)
     assert(fixed.count === 4, `TRAE IDE message count is ${fixed.count}`)
-    assert(fixed.path.endsWith('/Trae CN/ModularData/ai-agent/database.db'), `unexpected database path: ${fixed.path}`)
+    assert(fixed.path === fixed.id, `TRAE IDE rows must use the session id as path, got ${fixed.path}`)
+    assert(fixed.dbPath.endsWith('/Trae CN/ModularData/ai-agent/database.db'), `unexpected database path: ${fixed.dbPath}`)
+    assert(new Set(rows.map(row => row.path)).size === rows.length, 'TRAE IDE rows in one database must have distinct paths')
 
     // A brand-new TRAE IDE session cannot be created from DSH: the panel hides
     // the "new session on this machine" row and the host rejects the pair
