@@ -32,6 +32,9 @@ export const BROKEN = {
   '0.2.3-alpha.1':
     'its dsh-app-boot imports EntryValidationError from @deepseek-ai/cordis-plugin-loader, '
     + 'but the peer range it declares (~1.1.0) has no such export, so the CLI cannot start',
+  '0.3.0-rc.5':
+    'npm install of the release fails: @deepseek-ai/dsh-client-ui-workspace@0.3.0-rc.5 '
+    + 'returns 404 on npm, so the matrix cannot even install it (upstream packaging, not the plugin)',
 }
 
 /** 'stable' for final and rc releases, 'dev' for alpha/beta (and other prerelease) lines. */
