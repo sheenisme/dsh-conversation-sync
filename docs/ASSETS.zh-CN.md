@@ -2,13 +2,13 @@
 
 [English version](ASSETS.md)
 
-本仓库中的**代码**采用 MIT 许可证（见 [LICENSE](../LICENSE)）。
+本仓库中的**代码**采用 MIT + NO CLAUDE License（MITNC-1.0）（见 [LICENSE](../LICENSE)）。
 `docs/` 下的图片在下方单独标注来源，因为它们来自
 不同的地方。
 
 | 文件 | 说明 | 条款 |
 | --- | --- | --- |
-| `docs/cover.png`, `docs/cover.svg` | 封面图片：版式、面板示意图、排版和配色，为本项目绘制 | MIT，与代码相同 |
+| `docs/cover.png`, `docs/cover.svg` | 封面图片：版式、面板示意图、排版和配色，为本项目绘制 | MITNC-1.0，与代码相同 |
 | `docs/mascot.png` | 封面中的小鲸鱼，原样下载所得 | 来源见下方 — **仅限非商业使用，需署名** |
 | `docs/mascot-soft.png` | 同一张素材，仅对右侧与底部的 alpha 通道做渐隐，使其落在渐变背景上时不出现生硬的方形切边 | 条款同 `mascot.png` |
 
@@ -33,7 +33,7 @@
 
 > **仅限非商业使用。** 本项目免费且非商业。如果你将其
 > fork 为商业产品，请先替换 `docs/mascot.png` — 上游
-> 条款未授予商业复用权，本插件的 MIT 许可证
+> 条款未授予商业复用权，本插件的 MITNC-1.0 许可证
 > 也不会改变这一点。
 
 如果维护者（或权利人）提出要求，该图片将被移除。

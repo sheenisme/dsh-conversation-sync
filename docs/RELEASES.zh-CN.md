@@ -7,6 +7,12 @@
 
 测试与 CI 发布；自 1.2.6 以来没有运行时改动。
 
+- **许可证改为 MIT + NO CLAUDE License（MITNC-1.0）。** 项目从 MIT 切换到 MITNC-1.0：
+  对除 Anthropic, PBC 及其关联方以外的所有人和实体采用 MIT 式条款（完整排除范围见
+  [LICENSE](../LICENSE)）；`package.json` 改用 `SEE LICENSE IN LICENSE`，README 徽章与素材文档
+  已相应更新。素材本身的授权说明保持不变。
+- **仓库脱敏。** 文档、注释与测试中的个人路径、项目名和真实主机名已替换为通用示例，相关测试
+  期望也同步更新；没有运行时改动。
 - **三轮续聊覆盖。** `continuation` 场景从两轮提高到三轮，覆盖 Codex CLI、Claude Code、
   Antigravity、WorkBuddy、TRAE CLI、Kimi Code。每轮断言恰好导入 2 条、导出 2 条
   （一对 user+assistant），且提问和回答在工具的原生规范行中各只出现一次。

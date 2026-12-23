@@ -303,13 +303,13 @@ test('SshTransport._keyMaterial(): .pub uses ssh-agent, a private key is read fr
 
 // A credential reference name is brand-checked by the credentials provider, and
 // the local provider validates its whole file when it loads. Naming a credential
-// after a machine id put `conversation-sync/ssh-key/ssh:BAAI-Ascend` into
+// after a machine id put `conversation-sync/ssh-key/ssh:Lab-GPU` into
 // ~/.dsh/.credentials.yaml, which made DSH fail to start on the next launch.
 const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 test('keyRefFor(): every machine id yields a name the credential store accepts', () => {
   const ids = [
-    'ssh:BAAI-Ascend',
+    'ssh:Lab-GPU',
     'ssh:prod-app',
     'local',
     'ssh:host.with.dots',
@@ -332,14 +332,14 @@ test('keyRefFor(): ids that normalise alike still get different names', () => {
 })
 
 test('keyRefFor(): the same id always produces the same name', () => {
-  assert.equal(keyRefFor('ssh:BAAI-Ascend'), keyRefFor('ssh:BAAI-Ascend'))
+  assert.equal(keyRefFor('ssh:Lab-GPU'), keyRefFor('ssh:Lab-GPU'))
 })
 
 test('isValidKeyRef(): rejects the names that used to crash the app', () => {
-  for (const bad of ['conversation-sync/ssh-key/ssh:BAAI-Ascend', 'a-b', '1abc', '', undefined, null, 'a b']) {
+  for (const bad of ['conversation-sync/ssh-key/ssh:Lab-GPU', 'a-b', '1abc', '', undefined, null, 'a b']) {
     assert.equal(isValidKeyRef(bad), false, `${JSON.stringify(bad)} should be rejected`)
   }
-  for (const good of ['conversation_sync_ssh_key_ssh_BAAI_Ascend_1a2b3c4d', '_x', 'A1']) {
+  for (const good of ['conversation_sync_ssh_key_ssh_Lab_GPU_1a2b3c4d', '_x', 'A1']) {
     assert.equal(isValidKeyRef(good), true, `${good} should be accepted`)
   }
 })
@@ -383,9 +383,9 @@ test('resolveExportCwd(): a path from another machine is replaced by the target 
   // the conversation opens against a missing folder.
   const transport = {
     async stat() { return undefined },
-    async home() { return '/home/sheensong' },
+    async home() { return '/home/example' },
   }
-  assert.equal(await resolveExportCwd(transport, '/private/tmp/cs-acc-home/ws'), '/home/sheensong')
+  assert.equal(await resolveExportCwd(transport, '/private/tmp/cs-acc-home/ws'), '/home/example')
 })
 
 test('resolveExportCwd(): an unreadable path falls back to home, not to the dead path', async () => {
@@ -393,7 +393,7 @@ test('resolveExportCwd(): an unreadable path falls back to home, not to the dead
     async stat() { throw new Error('Permission denied') },
     async home() { return '/root' },
   }
-  assert.equal(await resolveExportCwd(transport, '/Users/sheensong/ws'), '/root')
+  assert.equal(await resolveExportCwd(transport, '/Users/example/ws'), '/root')
 })
 
 test('resolveExportCwd(): an unreadable home keeps the preferred path instead of inventing one', async () => {
@@ -401,7 +401,7 @@ test('resolveExportCwd(): an unreadable home keeps the preferred path instead of
     async stat() { return undefined },
     async home() { throw new Error('ssh down') },
   }
-  assert.equal(await resolveExportCwd(transport, '/Users/sheensong/ws'), '/Users/sheensong/ws')
+  assert.equal(await resolveExportCwd(transport, '/Users/example/ws'), '/Users/example/ws')
 })
 
 test('resolveExportCwd(): no preferred path stays empty rather than becoming home', async () => {

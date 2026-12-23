@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
 [![downloads](https://img.shields.io/npm/dw/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
 [![downloads](https://img.shields.io/npm/dm/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
-[![license](https://img.shields.io/github/license/sheenisme/dsh-conversation-sync)](https://github.com/sheenisme/dsh-conversation-sync/blob/main/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
 
 由 [@sheenisme](https://github.com/sheenisme) 维护 · [主页](https://github.com/sheenisme/dsh-conversation-sync) · [npm](https://www.npmjs.com/package/dsh-conversation-sync) · [Issue](https://github.com/sheenisme/dsh-conversation-sync/issues) · [English](README.md)
@@ -47,7 +47,7 @@ dsh plugin --profile <name> add dsh-conversation-sync
    DSH 凭据而不是插件配置。指向对应的 `.pub` 文件即可通过 `ssh-agent` 认证。
 3. 左右**各选一个**会话——左侧是被写入的一方，右侧是来源或目标——然后选择它们的行为。
 4. 所有导入都落在同一个 `会话同步` 工作区。远端会话的标题会带上机器前缀
-   （`BAAI-Ascend · …`），因为 DSH 要求会话的工作目录与工作区路径完全相等，按机器
+   （`Lab-GPU · …`），因为 DSH 要求会话的工作目录与工作区路径完全相等，按机器
    分文件夹就必须各自成为一个工作区。旧版本按机器分出去的工作区会在下次启动时自动
    合并进来。
 
@@ -121,7 +121,9 @@ Claude Code、Antigravity、WorkBuddy、TRAE、Kimi Code 的三轮双向续聊�
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 sheenisme
+[MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) © 2026 sheenisme
+
+对除 Anthropic, PBC 及其关联方以外的所有人和实体采用 MIT 式宽松条款（完整排除范围见 [LICENSE](LICENSE)）。
 
 ## 致谢
 

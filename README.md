@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
 [![downloads](https://img.shields.io/npm/dw/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
 [![downloads](https://img.shields.io/npm/dm/dsh-conversation-sync)](https://www.npmjs.com/package/dsh-conversation-sync)
-[![license](https://img.shields.io/github/license/sheenisme/dsh-conversation-sync)](https://github.com/sheenisme/dsh-conversation-sync/blob/main/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 [![dsh-plugin](https://img.shields.io/badge/topic-dsh--plugin-7a3ef3)](https://github.com/topics/dsh-plugin)
 
 Maintained by [@sheenisme](https://github.com/sheenisme) · [Homepage](https://github.com/sheenisme/dsh-conversation-sync) · [npm](https://www.npmjs.com/package/dsh-conversation-sync) · [Issue](https://github.com/sheenisme/dsh-conversation-sync/issues) · [中文](README.zh-CN.md)
@@ -57,7 +57,7 @@ Or from the UI: **Plugins → Install bundle**. The bundle ships its own
 3. Select a session on **each** side — the left one is what gets written, the
    right one is the source or destination — then choose how they behave.
 4. Every import lands in one `会话同步` workspace. A remote session's title is
-   prefixed with its machine (`BAAI-Ascend · …`), because DSH requires a
+   prefixed with its machine (`Lab-GPU · …`), because DSH requires a
    session's working directory to equal its workspace path; a per-machine folder
    would have to be its own workspace. Sessions imported by an older build that
    *did* create one workspace per machine are moved in on the next start.
@@ -152,7 +152,9 @@ for what each CI job proves and how to run the harness locally.
 
 ## License
 
-[MIT](LICENSE) © 2026 sheenisme
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) © 2026 sheenisme
+
+Permissive MIT-style terms for everyone except Anthropic, PBC and its affiliates (see [LICENSE](LICENSE) for the full exclusion).
 
 ## Acknowledgements
 

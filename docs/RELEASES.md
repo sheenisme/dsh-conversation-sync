@@ -8,6 +8,14 @@ tour, the sync rules and the safety notes live in the [README](../README.md).
 
 Test-and-CI release; no runtime code changed since 1.2.6.
 
+- **License changed to MIT + NO CLAUDE License (MITNC-1.0).** The project moves
+  from MIT to MITNC-1.0 — MIT-style terms for everyone except Anthropic, PBC
+  and its affiliates (the complete exclusion is in [LICENSE](../LICENSE));
+  `package.json` now uses `SEE LICENSE IN LICENSE`, README badges and asset docs
+  were updated. The artwork licence notes are unchanged.
+- **Repository hygiene.** Personal paths, project names and a real host name in
+  docs, comments and tests were replaced with generic examples; test
+  expectations were updated to match. No runtime code changed.
 - **Three-round continuation coverage.** The `continuation` scenario now runs
   three rounds (was two) for Codex CLI, Claude Code, Antigravity, WorkBuddy,
   TRAE CLI and Kimi Code. Every round asserts exactly two imported records and

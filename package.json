@@ -1,7 +1,7 @@
 {
   "name": "dsh-conversation-sync",
   "version": "1.2.7",
-  "description": "Import conversations into DSH from Claude Code, Codex CLI, WorkBuddy, TRAE, Antigravity, OpenCode, generic JSONL and DeepSeek exports — and keep them in sync both ways, over SSH too.",
+  "description": "Import conversations into DSH from Claude Code, Codex CLI, WorkBuddy, TRAE, Antigravity, OpenCode, generic JSONL and DeepSeek exports \u2014 and keep them in sync both ways, over SSH too.",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -19,7 +19,7 @@
     "conversation-import",
     "bidirectional-sync"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "sheenisme",
   "repository": {
     "type": "git",

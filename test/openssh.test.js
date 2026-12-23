@@ -269,6 +269,6 @@ test('classifySshFailure: a missing route is its own code, not the generic fallb
   // "Network is unreachable" is the failure a laptop sees when the VPN drops.
   // As ESSH it inherited the widest retry behaviour; as ENETUNREACH it can be
   // retried on a short timer.
-  assert.equal(classifySshFailure('ssh: connect to host 10.123.68.211 port 90: Network is unreachable', 255), 'ENETUNREACH')
+  assert.equal(classifySshFailure('ssh: connect to host 192.0.2.10 port 90: Network is unreachable', 255), 'ENETUNREACH')
   assert.equal(classifySshFailure('ssh: connect to host h port 22: No route to host', 255), 'ENETUNREACH')
 })

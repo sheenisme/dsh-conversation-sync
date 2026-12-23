@@ -23,8 +23,8 @@ test('isUuid(): only a canonical 8-4-4-4-12 hex id passes', () => {
 
 test('claudeProjectSlug(): every non-alphanumeric becomes a dash', () => {
   assert.equal(
-    claudeProjectSlug('/Users/sheensong/Workspace/DSH_ALL/claude'),
-    '-Users-sheensong-Workspace-DSH-ALL-claude',
+    claudeProjectSlug('/Users/example/workspace/DSH_ALL/claude'),
+    '-Users-example-workspace-DSH-ALL-claude',
   )
   assert.equal(claudeProjectSlug('/a/b_c.d'), '-a-b-c-d')
   assert.equal(claudeProjectSlug(undefined), '')
@@ -55,12 +55,11 @@ test('sessionIdFromPath(): claude takes the stem, codex the trailing uuid', () =
 
 
 test('kimiWorkspaceDir(): reproduces the directory the CLI itself wrote', () => {
-  // Real value on this machine: wd_cosra_804a9c23b502 for the CoSRA checkout,
-  // where 804a9c23b502 is sha256(path)[:12]. Get this wrong and the CLI never
-  // lists the session.
+  // The directory name is wd_<lowercased project name>_<sha256(path)[:12]>.
+  // Get this wrong and the CLI never lists the session.
   assert.equal(
-    kimiWorkspaceDir('/Users/sheensong/Workspace/my_private_repo/myPapers/CoSRA'),
-    'wd_cosra_804a9c23b502',
+    kimiWorkspaceDir('/Users/example/workspace/sample-project'),
+    'wd_sampleproject_0d262a334f5c',
   )
   assert.match(kimiWorkspaceDir('/tmp/x'), /^wd_x_[0-9a-f]{12}$/)
   assert.match(kimiWorkspaceDir(''), /^wd_project_[0-9a-f]{12}$/)
@@ -68,13 +67,13 @@ test('kimiWorkspaceDir(): reproduces the directory the CLI itself wrote', () => 
 
 test('geminiProjectDir(): the registered slug wins, the SHA-256 is the fallback', () => {
   assert.deepEqual(
-    geminiProjectDir('/Users/sheensong/Workspace/my_private_repo/myPapers/helios', 'helios'),
-    { name: 'helios', projectRoot: '/Users/sheensong/Workspace/my_private_repo/myPapers/helios' },
+    geminiProjectDir('/Users/example/workspace/helios', 'helios'),
+    { name: 'helios', projectRoot: '/Users/example/workspace/helios' },
   )
   // No slug: sha256 of the root, which is exactly what real chat headers carry.
   assert.equal(
-    geminiProjectDir('/Users/sheensong/Workspace/my_private_repo/myPapers/helios').name,
-    'b79d1ba4014d12ac63b090634e702a21f6f6b593c6381db97e66d255ba250a21',
+    geminiProjectDir('/Users/example/workspace/helios').name,
+    'a8a15f0a67741e7bf9de10f9d4bea2cf205ee5185d656cca8b79a1af0830223b',
   )
 })
 

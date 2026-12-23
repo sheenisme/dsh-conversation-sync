@@ -86,7 +86,7 @@ per machine: `dsh-workspace`'s `attachSession()` throws unless the session's
 `cwd` resolves to exactly the workspace path, and `candidateMatches` filters by
 that same equality, so a per-machine directory would have to be a separate
 workspace. Machines are distinguished by the session title prefix instead
-(`BAAI-Ascend · <title>`; local sessions keep the bare title). Live sessions are appended via
+(`Lab-GPU · <title>`; local sessions keep the bare title). Live sessions are appended via
 `Session.append()` so the agent loop sees them.
 
 The v4 format is strict, and two of its rules are easy to get wrong in a way
@@ -298,17 +298,17 @@ name. That store enforces `REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/` and
 validates the entire YAML file when it loads — a name outside the grammar is a
 `TypeError` at startup, not a warning.
 
-Machine ids are not identifiers: `ssh:BAAI-Ascend` carries a colon and a dash.
+Machine ids are not identifiers: `ssh:Lab-GPU` carries a colon and a dash.
 An earlier build built the reference by concatenation,
 `conversation-sync/ssh-key/${machine.id}`, so saving a key path wrote
-`conversation-sync/ssh-key/ssh:BAAI-Ascend` into `~/.dsh/.credentials.yaml` and
+`conversation-sync/ssh-key/ssh:Lab-GPU` into `~/.dsh/.credentials.yaml` and
 DSH could not start again. The plugin could not repair it either: it never got
 to run.
 
 The reference is now generated:
 
 ```js
-keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e701114
+keyRefFor('ssh:Lab-GPU') // conversation_sync_ssh_key_ssh_Lab_GPU_3cc6d32f
 ```
 
 Every character outside the grammar becomes `_`, and a truncated SHA-1 of the
@@ -587,7 +587,7 @@ awaited a full scan of every machine, and it sat inside the panel's
 arrives instantly.
 
 The scan was slow for a real reason. Thirteen of the fourteen machines answered
-in under 20 seconds combined; `BAAI-Ascend` alone took 100 seconds for 81
+in under 20 seconds combined; `Lab-GPU` alone took 100 seconds for 81
 sessions, because its jump host costs ~700 ms per round trip and each rollout
 cost three of them. Four changes:
 

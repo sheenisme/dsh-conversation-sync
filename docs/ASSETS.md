@@ -2,13 +2,13 @@
 
 [中文版本](ASSETS.zh-CN.md)
 
-The **code** in this repository is MIT-licensed (see [LICENSE](../LICENSE)).
+The **code** in this repository is under the MIT + NO CLAUDE License (MITNC-1.0; see [LICENSE](../LICENSE)).
 The images under `docs/` are credited separately below, since they come from
 different places.
 
 | File | What it is | Terms |
 | --- | --- | --- |
-| `docs/cover.png`, `docs/cover.svg` | the cover image: layout, panel mock, typography and colours, drawn for this project | MIT, like the code |
+| `docs/cover.png`, `docs/cover.svg` | the cover image: layout, panel mock, typography and colours, drawn for this project | MITNC-1.0, like the code |
 | `docs/mascot.png` | the little whale, as downloaded | from the source below — **non-commercial use, with credit** |
 | `docs/mascot-soft.png` | the same art with its right and bottom edges faded into transparency (alpha channel only), so it sits on the gradient without a hard square cut | same terms as `mascot.png` |
 
@@ -37,7 +37,7 @@ The one thing to keep in mind:
 
 > **Non-commercial use only.** This project is free and non-commercial. If you
 > fork it into a commercial product, replace `docs/mascot.png` first — the
-> upstream terms do not grant commercial reuse, and this plugin's MIT licence
+> upstream terms do not grant commercial reuse, and this plugin's MITNC-1.0 licence
 > does not change that.
 
 If the maintainers (or a rights holder) ask, the image will be removed. No

@@ -435,7 +435,7 @@ and both are owned by the tool rather than by us:
   (`{"projects": {"/abs/root": "helios"}}`), or the SHA-256 of the project root
   when the project was never registered — both schemes exist on a real machine;
 - `projectHash` in the first line is the SHA-256 of that same root
-  (verified: `b79d1ba4014d12ac…` for `…/myPapers/helios`).
+  (verified: `a8a15f0a67741e7b…` for `…/workspace/helios`).
 
 The session id has to agree too: it is repeated in the file name and in
 `sessionId`. A made-up project folder or a placeholder `projectHash` leaves a
@@ -459,8 +459,8 @@ message rather than its own row; a tool result is its own message carrying
 
 **Where the file goes.** `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl`,
 where `<workspace>` is `wd_<project>_<sha256(cwd)[:12]>` — verified against a
-real session: `wd_cosra_804a9c23b502` for `…/myPapers/CoSRA`, whose digest
-really is `804a9c23b502`. Beside the log, one level above `agents/`, sits
+real session: `wd_sampleproject_0d262a334f5c` for `…/workspace/sample-project`, whose digest
+really is `0d262a334f5c`. Beside the log, one level above `agents/`, sits
 `state.json`, and that file is what the CLI lists: it holds the title, the
 timestamps and `agents.main`. A wire log without it is a directory the tool
 never shows, so the writer creates it when absent and never overwrites it.

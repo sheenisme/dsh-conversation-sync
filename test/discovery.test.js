@@ -70,7 +70,7 @@ test('scanMachine(): a compressed rollout is read once, not three times', async 
   // unpacked. It used to be read TWICE — once here and once more by the line
   // counter, which had just been given the very same bytes — plus a `stat`. Over
   // SSH each of those is a round trip, and a host with 61 compressed rollouts
-  // spent two minutes in pure latency: on BAAI-Ascend the full scan measured
+  // spent two minutes in pure latency: on Lab-GPU the full scan measured
   // 100 seconds with 118 reads and 63 stats, and 71 seconds with zero reads once
   // the count came out of the text already in hand.
   const home = '/home/tester'
@@ -377,13 +377,13 @@ test('describe(): the title the tool recorded wins over the first prompt', async
   // name the user actually knows never appeared.
   const home = '/home/tester'
   const lines = [
-    JSON.stringify({ type: 'custom-title', customTitle: 'SSH BAAI-Ascend', sessionId: 's1' }),
+    JSON.stringify({ type: 'custom-title', customTitle: 'SSH Lab-GPU', sessionId: 's1' }),
     JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'a long first question that is not the name' }] }, uuid: 'u1', sessionId: 's1' }),
     JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, uuid: 'u2', sessionId: 's1' }),
   ].join('\n') + '\n'
   const transport = memoryTransport({ [`${home}/.claude/projects/p/named.jsonl`]: lines })
   const { sessions } = await scanMachine({ id: 'local' }, { transport, home })
-  assert.equal(sessions[0].title, 'SSH BAAI-Ascend')
+  assert.equal(sessions[0].title, 'SSH Lab-GPU')
 })
 
 test('describe(): a generated title is used, and the newest prompt is only a stand-in', async () => {
@@ -689,7 +689,7 @@ test('scanMachine(): a dead link is flagged so the caller can drop the transport
   // "Network is unreachable" until the plugin was reloaded — even after the
   // network came back.
   const transport = memoryTransport({}, { home: undefined })
-  const unreachable = new Error('ssh: connect to host 10.123.68.211 port 90: Network is unreachable')
+  const unreachable = new Error('ssh: connect to host 192.0.2.10 port 90: Network is unreachable')
   unreachable.code = 'ENETUNREACH'
   transport.home = async () => { throw unreachable }
   const result = await scanMachine({ id: 'ssh:offline' }, { transport })

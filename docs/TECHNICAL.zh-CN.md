@@ -72,7 +72,7 @@ OpenCode 数据库单独探测（它是文件而不是目录树），且只在�
 每台机器一个：`dsh-workspace` 的 `attachSession()` 只有在会话的 `cwd` 恰好解析为
 工作区路径时才不会抛错，而 `candidateMatches` 也按同样的相等性过滤，所以按机器分目录
 就必须各自成为一个工作区。机器改为通过会话标题前缀来区分
-（`BAAI-Ascend · <title>`；本地会话保留裸标题）。活跃会话通过 `Session.append()` 追加，
+（`Lab-GPU · <title>`；本地会话保留裸标题）。活跃会话通过 `Session.append()` 追加，
 这样 agent 循环才能看到它们。
 
 v4 格式很严格，其中两条规则很容易出错，而且只有在回读日志时才会显现：
@@ -231,15 +231,15 @@ await handle.dispose()
 `REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/`，并在加载时校验整个 YAML 文件——
 不符合该语法的名称会在启动时变成 `TypeError`，而不是警告。
 
-机器 id 并不是合法的标识符：`ssh:BAAI-Ascend` 带有冒号和连字符。早期版本通过拼接来
+机器 id 并不是合法的标识符：`ssh:Lab-GPU` 带有冒号和连字符。早期版本通过拼接来
 构造引用，`conversation-sync/ssh-key/${machine.id}`，于是保存密钥路径会把
-`conversation-sync/ssh-key/ssh:BAAI-Ascend` 写进 `~/.dsh/.credentials.yaml`，
+`conversation-sync/ssh-key/ssh:Lab-GPU` 写进 `~/.dsh/.credentials.yaml`，
 导致 DSH 再也无法启动。插件自己也修不了：它根本没机会运行。
 
 现在引用是生成的：
 
 ```js
-keyRefFor('ssh:BAAI-Ascend') // conversation_sync_ssh_key_ssh_BAAI_Ascend_1e701114
+keyRefFor('ssh:Lab-GPU') // conversation_sync_ssh_key_ssh_Lab_GPU_3cc6d32f
 ```
 
 语法之外的每个字符都会变成 `_`，原始 id 的截断 SHA-1 可防止两个归一化后相同的 id
@@ -488,7 +488,7 @@ Codex 会把几种 rollout 写进 `~/.codex/sessions`。它们靠 `session_meta.
 的一整轮扫描，而这次调用正躺在面板的 `Promise.all` 里——于是一个像素都没画出来，连立刻就能
 拿到的版本号也没有。
 
-扫描慢是有真实原因的。十四台机器里有十三台加起来不到 20 秒；只有 `BAAI-Ascend` 一台就花了
+扫描慢是有真实原因的。十四台机器里有十三台加起来不到 20 秒；只有 `Lab-GPU` 一台就花了
 100 秒，因为它的跳板机每次往返约 700 毫秒，而每条 rollout 需要三次往返。四处改动：
 
 - **`sessions` 不再总是等待扫描。** `{ wait: true }`（或没有 `wait: false` 的 `force`）仍然等待，

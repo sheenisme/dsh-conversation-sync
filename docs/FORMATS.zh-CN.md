@@ -309,7 +309,7 @@ SQLite 镜像，用同一把共享密钥重新加密（每页新 IV + HMAC-SHA51
   `~/.gemini/projects.json` 里的名字（`{"projects": {"/abs/root": "helios"}}`）；
   项目没登记过时则是项目根目录的 SHA-256 —— 真实机器上两种命名同时存在；
 - 第一行的 `projectHash` 是同一个根目录的 SHA-256（实测
-  `…/myPapers/helios` → `b79d1ba4014d12ac…`）。
+  `…/workspace/helios` → `a8a15f0a67741e7b…`）。
 
 会话 id 也必须一致：它同时出现在文件名和 `sessionId` 里。随便造一个项目目录、或用占位
 的 `projectHash`，留下的就是一个 CLI 永远列不出来的文件。
@@ -329,7 +329,7 @@ SQLite 镜像，用同一把共享密钥重新加密（每页新 IV + HMAC-SHA51
 
 **文件放在哪。** `~/.kimi-code/sessions/<workspace>/ses_<uuid>/agents/main/wire.jsonl`，
 其中 `<workspace>` 是 `wd_<project>_<sha256(cwd)[:12]>` —— 已对真实会话核对：
-`…/myPapers/CoSRA` 对应 `wd_cosra_804a9c23b502`，摘要确实就是 `804a9c23b502`。日志旁边、
+`…/workspace/sample-project` 对应 `wd_sampleproject_0d262a334f5c`，摘要确实就是 `0d262a334f5c`。日志旁边、
 上一层 `agents/` 的兄弟位置是 `state.json`，而 CLI 列的正是它：标题、时间戳、
 `agents.main` 都在里面。只有 wire 日志没有它，就是一个工具永远不显示的目录，所以写入器
 在它缺失时补一份，已存在则绝不覆盖。

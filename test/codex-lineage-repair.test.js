@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { repairThreadLineage, lineageFindScript } from '../lib/codex-lineage-repair.js'
 
 const THREAD = '02a68af0-f096-4b7a-b8cb-8ecffa6a6708'
-const HOME = '/home/sheensong/.codex'
+const HOME = '/home/example/.codex'
 
 /** A rollout file that makes the official backend reject a replay. */
 const badLine = (ordinal) =>

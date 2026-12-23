@@ -668,7 +668,7 @@ export async function apply(ctx, config = {}) {
     return ws.id
   }
 
-  /** `BAAI-Ascend · <title>` — the only per-machine grouping DSH permits. */
+  /** `Lab-GPU · <title>` — the only per-machine grouping DSH permits. */
   const machineLabel = machineId => machineById(machineId)?.label ?? machineId
   /**
    * A readable name for an imported conversation.
