@@ -3,6 +3,22 @@
 `dsh-conversation-sync` 的逐版本更新说明。安装、面板说明、同步规则与安全提示见
 [README](../README.zh-CN.md)。English: [RELEASES.md](RELEASES.md)。
 
+## 1.3.0 — 2026-12-27
+
+- **支持 DSH 0.4（含 0.4.0-rc.1 与 0.4.0 alpha 系列）。** 支持的引擎范围更新为
+  `>=0.2.2-rc.1 <0.5.0-0`；已在 DSH 0.4.0-rc.1 上跑通全部 19 个端到端场景。
+- **Timer 服务迁移。** DSH 0.4 把 Timer 服务从 `timer` 改名为 `std:timer`，仍然注入
+  `timer` 的插件不再激活。本插件不再注入任何 timer 服务，状态刷新与扫描定时改用自己的
+  unref `setInterval`（dispose 时清理），因此同一份构建兼容新旧宿主。
+- **工作区环境。** DSH 0.4 把工作区目录从 `Workspace.path` 移进默认环境。面板读取工作区
+  目录改为 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`，
+  旧宿主回退 `workspace.path`；`import` 场景新增断言：导入的会话必须归组在一个有可读目录的
+  工作区下。
+- CI 继续跳过上游损坏的 DSH `0.3.0-rc.5`（npm tarball 缺失），并通过动态矩阵自动纳入
+  最新 stable（含 `0.4.0-rc.1`）与最新 dev 系列。
+
+验证：402 个单元测试、DSH 0.4.0-rc.1 上 19 个场景；CI 覆盖六个版本矩阵。
+
 ## 1.2.7 — 2026-12-23
 
 测试与 CI 发布；自 1.2.6 以来没有运行时改动。

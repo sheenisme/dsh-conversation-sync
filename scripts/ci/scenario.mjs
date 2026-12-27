@@ -95,6 +95,13 @@ const scenarios = {
     assert(external.title, `the external row has no title: ${JSON.stringify(external)}`)
     assert((external.preview ?? '').includes('\n'), `the external preview shows only one line: ${JSON.stringify(external.preview)}`)
     assert(external.title !== external.name, `the row is still named by its id: ${external.title}`)
+    // The panel groups DSH sessions by workspace, and a workspace needs a
+    // directory for its group to be clickable. DSH 0.4 moved that directory
+    // from `workspace.path` into the default environment; this must still
+    // resolve after the import (it catches a null path in the sessions RPC).
+    const grouping = (listing.workspaces ?? []).find(workspace => Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(row.id))
+    assert(grouping && typeof grouping.path === 'string' && grouping.path.length > 0,
+      `the imported session is not grouped under a workspace with a readable directory: ${JSON.stringify(listing.workspaces)}`)
     log(`import ok: ${imported} record(s), ${row.count} message(s), title "${row.title}"`)
     return { imported, messages: row.count }
   },

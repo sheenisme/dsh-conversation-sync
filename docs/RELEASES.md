@@ -4,6 +4,29 @@ Version-by-version notes for `dsh-conversation-sync`. Installation, the panel
 tour, the sync rules and the safety notes live in the [README](../README.md).
 中文版：[RELEASES.zh-CN.md](RELEASES.zh-CN.md).
 
+## 1.3.0 — 2026-12-27
+
+- **DSH 0.4 support (including 0.4.0-rc.1 and the 0.4.0 alpha line).** The
+  supported engine range is now `>=0.2.2-rc.1 <0.5.0-0`. The plugin was
+  exercised end to end (all 19 scenarios) on DSH 0.4.0-rc.1.
+- **Timer service migration.** DSH 0.4 moved the Timer service from `timer` to
+  `std:timer`, and a plugin still injecting `timer` no longer activates. The
+  plugin no longer injects a timer service and uses its own unref'd
+  `setInterval` timers (cleared on dispose) for the status-refresh and scan
+  ticks, so the same build runs on old and new hosts.
+- **Workspace environments.** DSH 0.4 moved a workspace's directory from
+  `Workspace.path` into its default environment. The panel's workspace directory
+  now comes from `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`
+  with a fallback to `workspace.path` on older hosts; the import scenario now
+  asserts that the imported session is grouped under a workspace with a
+  readable directory.
+- CI keeps skipping upstream-broken DSH `0.3.0-rc.5` (missing npm tarball) and
+  now selects the newest stable releases — including `0.4.0-rc.1` — plus the
+  newest dev line through the existing dynamic matrix.
+
+Verified with 402 unit tests and 19 scenarios on DSH 0.4.0-rc.1; CI covers the
+six-version matrix.
+
 ## 1.2.7 — 2026-12-23
 
 Test-and-CI release; no runtime code changed since 1.2.6.

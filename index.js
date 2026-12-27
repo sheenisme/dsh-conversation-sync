@@ -42,7 +42,7 @@ import { migrateIntoSyncWorkspace } from './lib/dsh-migrate.js'
 import { suggestPath } from './lib/layout.js'
 
 export const name = 'dsh-conversation-sync'
-export const inject = ['timer', 'connection', 'credentials', 'sessionPersistence', 'sessionProjectionCache', 'workspaceRegistry', 'sessions', 'storageDomain']
+export const inject = ['connection', 'credentials', 'sessionPersistence', 'sessionProjectionCache', 'workspaceRegistry', 'sessions', 'storageDomain']
 
 const NS = 'conversation-sync'
 // Honour DSH_HOME so an isolated home (CI, a sandbox, a second profile) keeps
@@ -652,12 +652,24 @@ export async function apply(ctx, config = {}) {
   // Machines are distinguished by the session title prefix instead.
   const SYNC_WORKSPACE_DIR = path.join(WORKSPACE_ROOT, 'sync')
   const SYNC_WORKSPACE_TITLE = '会话同步'
+  // DSH 0.4 moved a workspace's directory into its default environment:
+  // `Workspace.path` is gone and `workspaceRegistry.environments.mainDirectory`
+  // reads it. Older hosts still expose `path`; support both.
+  const workspaceDirectory = (workspace) => {
+    if (!workspace) return undefined
+    try {
+      if (workspace.defaultEnvironmentId && workspaces.environments?.mainDirectory) {
+        return workspaces.environments.mainDirectory(workspace.defaultEnvironmentId)
+      }
+    } catch { /* fall through to the pre-0.4 field */ }
+    return workspace.path
+  }
   const ensureWorkspace = async (state) => {
     if (state.workspaceId && workspaces.get(state.workspaceId)) {
       const existing = workspaces.get(state.workspaceId)
       // Adopt an older single-machine workspace instead of leaving it behind:
       // its directory is where previously imported sessions already live.
-      if (existing.path === SYNC_WORKSPACE_DIR) return state.workspaceId
+      if (workspaceDirectory(existing) === SYNC_WORKSPACE_DIR) return state.workspaceId
     }
     await localTransport.mkdir(SYNC_WORKSPACE_DIR)
     const ws = await workspaces.create(SYNC_WORKSPACE_DIR, SYNC_WORKSPACE_TITLE)
@@ -2033,9 +2045,13 @@ export async function apply(ctx, config = {}) {
         refreshingStatuses = false
       }
     }
-    const timer = ctx.interval(() => { void tick() }, settings.pollIntervalMs)
+    // Plain Node timers: DSH 0.4 moved its Timer service to `std:timer` and
+    // stopped activating plugins that inject the old `timer` key. No timer
+    // service is needed for a self-contained periodic callback.
+    const timer = setInterval(() => { void tick() }, settings.pollIntervalMs)
+    timer.unref?.()
     void tick()
-    return () => { stopped = true; timer?.() }
+    return () => { stopped = true; clearInterval(timer) }
   }, 'conversation-sync/status-refresh')
 
   await ctx.effect(() => {
@@ -2047,9 +2063,10 @@ export async function apply(ctx, config = {}) {
       if (!stopped && scanRefreshHours > 0 && Date.now() - externalCache.at >= scanRefreshHours * 3600000) kickScan(true)
     }
     const check = () => { void checkDue().catch(error => logger.warn?.(String(error))) }
-    const timer = ctx.interval(check, SCAN_INTERVAL_MS)
+    const timer = setInterval(check, SCAN_INTERVAL_MS)
+    timer.unref?.()
     check()
-    return () => { stopped = true; timer?.() }
+    return () => { stopped = true; clearInterval(timer) }
   }, 'conversation-sync/scan-timer')
 
   // ------------------------------------------------------------- HTTP routes
@@ -2132,7 +2149,7 @@ export async function apply(ctx, config = {}) {
         try {
           workspaceList = (workspaces.list?.() ?? []).map(workspace => ({
             id: String(workspace.id ?? workspace.workspaceId ?? ''),
-            path: workspace.path,
+            path: workspaceDirectory(workspace),
             title: workspace.title,
             sessionIds: [...(workspace.sessionIds ?? [])],
           }))
