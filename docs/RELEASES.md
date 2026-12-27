@@ -21,8 +21,10 @@ tour, the sync rules and the safety notes live in the [README](../README.md).
   asserts that the imported session is grouped under a workspace with a
   readable directory.
 - CI keeps skipping upstream-broken DSH `0.3.0-rc.5` (missing npm tarball) and
-  now selects the newest stable releases — including `0.4.0-rc.1` — plus the
-  newest dev line through the existing dynamic matrix.
+  now also skips `0.4.0-alpha.1`, whose built-in `dsh-hmr` still injects `timer`
+  while `cordis-plugin-timer` already provides `std:timer` (the stock web profile
+  reports `hmr: pending`; fixed in 0.4.0-alpha.2). The dynamic matrix selects the
+  newest usable stable releases — including `0.4.0-rc.1` — plus the newest dev line.
 
 Verified with 402 unit tests and 19 scenarios on DSH 0.4.0-rc.1; CI covers the
 six-version matrix.

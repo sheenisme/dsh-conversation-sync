@@ -35,6 +35,10 @@ export const BROKEN = {
   '0.3.0-rc.5':
     'npm install of the release fails: @deepseek-ai/dsh-client-ui-workspace@0.3.0-rc.5 '
     + 'returns 404 on npm, so the matrix cannot even install it (upstream packaging, not the plugin)',
+  '0.4.0-alpha.1':
+    'its built-in dsh-hmr still injects the old `timer` service while cordis-plugin-timer '
+    + 'already provides `std:timer`, so the stock web profile reports "hmr: pending (waiting for service: timer)" '
+    + '(upstream alpha, fixed in 0.4.0-alpha.2; not the plugin)',
 }
 
 /** 'stable' for final and rc releases, 'dev' for alpha/beta (and other prerelease) lines. */

@@ -14,8 +14,10 @@
   目录改为 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`，
   旧宿主回退 `workspace.path`；`import` 场景新增断言：导入的会话必须归组在一个有可读目录的
   工作区下。
-- CI 继续跳过上游损坏的 DSH `0.3.0-rc.5`（npm tarball 缺失），并通过动态矩阵自动纳入
-  最新 stable（含 `0.4.0-rc.1`）与最新 dev 系列。
+- CI 继续跳过上游损坏的 DSH `0.3.0-rc.5`（npm tarball 缺失），并跳过 `0.4.0-alpha.1`：
+  其内置 `dsh-hmr` 仍注入旧 `timer`，而 `cordis-plugin-timer` 已提供 `std:timer`，标准 web
+  profile 会报 `hmr: pending`（上游在 0.4.0-alpha.2 修复）。动态矩阵继续自动纳入最新可用
+  stable（含 `0.4.0-rc.1`）与最新 dev 系列。
 
 验证：402 个单元测试、DSH 0.4.0-rc.1 上 19 个场景；CI 覆盖六个版本矩阵。
 
